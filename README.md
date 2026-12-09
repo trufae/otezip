@@ -57,10 +57,12 @@ To select the compression method for new entries, call `otezip_set_default_metho
 
 ## Format support
 
-The default configuration reads and writes single-disk ZIP32 archives using STORE (method 0) and DEFLATE (method 8). It supports data descriptors. Encrypted entries, ZIP64 records, and data following the ZIP comment are unsupported.
+The default configuration reads and writes single-disk ZIP32 archives using STORE (method 0) and DEFLATE (method 8). It also extracts Apple LZFSE entries (method 99), including LZVN and both versions of LZFSE blocks. The reader supports data descriptors. Encrypted entries, ZIP64 records, and data following the ZIP comment are unsupported.
 
 Some older OTEZIP releases used private encodings under the names `zstd`, `lzma`, `brotli`, and `lzfse`. For archives from those releases, enable `--legacy-codecs` on the CLI or call `otezip_set_legacy_codecs` before opening entries. These private encodings do not provide standard ZIP-LZMA or ZIP-Zstandard compatibility.
 
 ## License
 
 MIT / 0-BSD
+
+The in-tree Apple LZFSE decoder is distributed under its [BSD 3-Clause license](src/lib/lzfse/LICENSE).

@@ -254,6 +254,7 @@ extern int otezip_ignore_zipbomb;
 
 /* Private legacy codecs are disabled for normal ZIP reads and writes. */
 int otezip_set_legacy_codecs(zip_t *za, int enabled);
+/* Whether the method can be selected for writing. */
 int otezip_method_is_supported(int method, int legacy);
 int otezip_set_default_method(zip_t *za, int method);
 

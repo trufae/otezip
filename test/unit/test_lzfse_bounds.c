@@ -3,7 +3,7 @@
 #include <string.h>
 
 #include "../../src/include/otezip/zlib.h"
-#include "../../src/lib/lzfse.inc.c"
+#include "../../src/lib/lzfse-legacy.inc.c"
 
 int main(void) {
 	uint8_t out[16];
