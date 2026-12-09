@@ -8,6 +8,8 @@ EXT_AR?=a
 RANLIB?=ranlib
 
 OTEZIP_OBJS=src/lib/otezip.o
+OTEZIP_HEADERS=$(wildcard src/include/otezip/*.h)
+OTEZIP_CODECS=$(wildcard src/lib/*.inc.c)
 
 all: otezip libotezip.$(EXT_AR)
 
@@ -15,8 +17,8 @@ libotezip.$(EXT_AR): src/lib/otezip.o
 	$(AR) rc $@ $(OTEZIP_OBJS)
 	$(RANLIB) $@
 
-otezip: src/main.c src/lib/otezip.c src/include/otezip/zip.h src/include/otezip/config.h
-	$(CC) $(CFLAGS) -I src/include -o otezip src/main.c src/lib/otezip.c
+otezip: src/main.c $(OTEZIP_OBJS) $(OTEZIP_HEADERS)
+	$(CC) $(CFLAGS) -I src/include -o $@ src/main.c $(OTEZIP_OBJS)
 
 mall:
 	meson build && ninja -C build
@@ -53,7 +55,7 @@ clean:
 	rm -rf build otezip libotezip.$(EXT_AR) $(OTEZIP_OBJS)
 
 # Object file build rules
-src/lib/otezip.o: src/lib/otezip.c src/include/otezip/zip.h src/include/otezip/config.h
+src/lib/otezip.o: src/lib/otezip.c $(OTEZIP_HEADERS) $(OTEZIP_CODECS)
 	$(CC) $(CFLAGS) -fPIC -I src/include -c src/lib/otezip.c -o $@
 
 fmt indent:
