@@ -393,9 +393,11 @@ test_exit_codes() {
 	# Corrupt the stored data (after the 30-byte header and 9-byte name)
 	printf 'X' | dd of=test.zip bs=1 seek=39 conv=notrunc 2>/dev/null
 	mkdir crc && cd crc
-	if $MZ -x ../test.zip --verify-crc; then
-		error "CRC mismatch did not fail with --verify-crc"
+	printf 'keep this file\n' > hello.txt
+	if $MZ -x ../test.zip -f; then
+		error "CRC mismatch did not fail by default"
 	fi
+	printf 'keep this file\n' | cmp -s - hello.txt || error "CRC failure lost the existing file"
 	cd ..
 	fini
 }

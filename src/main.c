@@ -53,6 +53,7 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <io.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -76,7 +77,7 @@ static int g_force = 0;
  * the same way; failures are non-fatal in extraction code, so make this a
  * no-op that reports success. If a platform provides an fd-based fchmod,
  * callers can override OTEZIP_FCHMOD. */
-#define OTEZIP_FCHMOD(fd, mode) (0)
+#define OTEZIP_FCHMOD(fd, mode) ((void)(fd), (void)(mode), 0)
 #endif
 #ifndef S_ISLNK
 #define S_ISLNK(mode) 0
@@ -144,7 +145,8 @@ static void usage(void) {
 	"      reject (default)  - reject entries with absolute paths, empty names, '..' that escape, or symlink parents\n"
 	"      strip             - remove leading '..' components that would escape (e.g., '../../a' -> 'a')\n"
 	"      allow             - allow unsafe extraction (use with caution)\n");
-	puts ("  --verify-crc    Verify CRC32 when extracting and fail on mismatch\n");
+	puts ("  --verify-crc    Fail on CRC32 mismatch (default)\n"
+	"  --no-verify-crc Warn on CRC32 mismatch\n");
 	puts ("  --ignore-zipbomb  Ignore zipbomb expansion checks and allow large claimed uncompressed sizes (dangerous)\n");
 	puts ("  -f, --force     Overwrite existing files when extracting\n"
 	"  --              Treat all following arguments as file names\n");
@@ -430,59 +432,54 @@ static int ensure_parent_dirs(const char *path) {
 	return 0;
 }
 
-/* Open path for writing an extracted file: create it exclusively, or with -f
- * truncate an existing regular file (never through a symlink unless the
- * policy allows it). Returns the descriptor or -1 after printing why. */
-static int open_output(const char *path, mode_t mode) {
-	int fd = open (path, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, mode);
-	if (fd < 0) {
-		if (errno != EEXIST) {
-			fprintf (stderr, "Cannot create %s: %s\n", path, strerror (errno));
-			return -1;
-		}
-		if (!g_force) {
-			fprintf (stderr, "Skipping existing file (use -f to overwrite): %s\n", path);
-			return -1;
-		}
-		struct stat pst;
-		if (OTEZIP_LSTAT (path, &pst) == 0 && S_ISLNK (pst.st_mode) && !follow_symlinks ()) {
-			fprintf (stderr, "Refusing to overwrite symlink: %s\n", path);
-			return -1;
-		}
-		/* O_NONBLOCK: opening a FIFO without a reader would block forever */
-		fd = open (path, O_WRONLY | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_BINARY);
-		if (fd < 0) {
-			fprintf (stderr, "Cannot open for overwrite %s: %s\n", path, strerror (errno));
-			return -1;
-		}
-	}
-	/* Ensure we didn't end up writing to a special file */
-	struct stat st;
-	if (fstat (fd, &st) != 0) {
-		fprintf (stderr, "Failed to stat %s\n", path);
-		close (fd);
+static int create_staging_file(const char *path, char *temp, size_t capacity) {
+	const char *leaf = strrchr (path, '/');
+	size_t prefix = leaf? (size_t)(leaf + 1 - path): 0;
+	int n = snprintf (temp, capacity, "%.*s.otezip-XXXXXX", (int)prefix, path);
+	if (n < 0 || (size_t)n >= capacity) {
 		return -1;
 	}
-	if (!S_ISREG (st.st_mode)) {
-		fprintf (stderr, "Refusing to write non-regular file %s\n", path);
-		close (fd);
+#ifdef _WIN32
+	if (_mktemp_s (temp, capacity) != 0) {
 		return -1;
 	}
-	/* Apply safe permissions (masking out SUID/SGID/sticky by using 0777 mask) */
-	if (OTEZIP_FCHMOD (fd, mode & 0777) != 0) {
-		/* Non-fatal: warn but continue */
-		fprintf (stderr, "Warning: failed to set permissions on %s: %s\n", path, strerror (errno));
-	}
-	return fd;
+	return _open (temp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+	return mkstemp (temp);
+#endif
 }
 
-/* Write all of data to fd; returns 0 on success */
+static int publish_output(const char *temp, const char *path) {
+	if (g_force) {
+		struct stat st;
+		if (OTEZIP_LSTAT (path, &st) == 0) {
+			if (!S_ISREG (st.st_mode)) {
+				return -1;
+			}
+		} else if (errno != ENOENT) {
+			return -1;
+		}
+	}
+#ifdef _WIN32
+	return MoveFileExA (temp, path, g_force? MOVEFILE_REPLACE_EXISTING: 0)? 0: -1;
+#else
+	if (g_force) {
+		return rename (temp, path);
+	}
+	if (link (temp, path) != 0) {
+		return -1;
+	}
+	(void)unlink (temp);
+	return 0;
+#endif
+}
+
 static int write_all(int fd, const uint8_t *data, size_t size, const char *path) {
 	while (size > 0) {
 		unsigned int len = (size > UINT_MAX)? UINT_MAX: (unsigned int)size;
 		ssize_t n = write (fd, data, len);
-		if (n < 0) {
-			if (errno == EINTR) {
+		if (n <= 0) {
+			if (n < 0 && errno == EINTR) {
 				continue;
 			}
 			fprintf (stderr, "Write error for %s: %s\n", path, strerror (errno));
@@ -495,7 +492,7 @@ static int write_all(int fd, const uint8_t *data, size_t size, const char *path)
 }
 
 /* Extract entry i (already opened as zf); returns 1 on failure */
-static int extract_entry(zip_t *za, zip_uint64_t i, zip_file_t *zf) {
+static int extract_entry(zip_t *za, zip_uint64_t i, zip_file_t *zf, mode_t allowed_mode) {
 	const struct otezip_entry *entry = &((struct otezip_entry *)za->entries)[i]; /* internal */
 	const char *raw_name = entry->name;
 	char path[PATH_MAX];
@@ -529,8 +526,10 @@ static int extract_entry(zip_t *za, zip_uint64_t i, zip_file_t *zf) {
 	if (mode == 0) {
 		mode = 0644; /* fallback */
 	}
-	int fd = open_output (path, mode);
+	char temp[PATH_MAX];
+	int fd = create_staging_file (path, temp, sizeof (temp));
 	if (fd < 0) {
+		fprintf (stderr, "Cannot stage output for %s\n", path);
 		return 1;
 	}
 	/* Stream the entry; decoding and CRC errors surface from zip_fread */
@@ -555,16 +554,23 @@ static int extract_entry(zip_t *za, zip_uint64_t i, zip_file_t *zf) {
 		}
 		total += (unsigned long)n;
 	}
+	if (ok && OTEZIP_FCHMOD (fd, mode & allowed_mode) != 0) {
+		ok = 0;
+	}
 	if (close (fd) != 0 && ok) {
 		fprintf (stderr, "Write error for %s: %s\n", path, strerror (errno));
 		ok = 0;
 	}
 	if (!ok) {
-		/* Don't leave a truncated file behind */
-		unlink (path);
+		unlink (temp);
 		if (!read_failed) {
 			fprintf (stderr, "Failed to fully write %s\n", path);
 		}
+		return 1;
+	}
+	if (publish_output (temp, path) != 0) {
+		unlink (temp);
+		fprintf (stderr, "Cannot publish %s\n", path);
 		return 1;
 	}
 	printf ("Extracted %s (%lu bytes)\n", path, total);
@@ -579,6 +585,14 @@ static int extract_all(const char *path) {
 		return 1;
 	}
 
+	mode_t allowed_mode = 0777;
+#ifdef _WIN32
+	(void)allowed_mode;
+#else
+	mode_t mask = umask (0);
+	umask (mask);
+	allowed_mode &= ~mask;
+#endif
 	int failures = 0;
 	zip_uint64_t n = zip_get_num_files (za);
 	for (zip_uint64_t i = 0; i < n; ++i) {
@@ -588,7 +602,7 @@ static int extract_all(const char *path) {
 			failures++;
 			continue;
 		}
-		failures += extract_entry (za, i, zf);
+		failures += extract_entry (za, i, zf, allowed_mode);
 		zip_fclose (zf);
 	}
 
@@ -942,6 +956,8 @@ int main(int argc, char **argv) {
 		} else if (strcmp (arg, "--verify-crc") == 0) {
 			/* enable strict CRC verification in the mzip backend */
 			otezip_verify_crc = 1;
+		} else if (strcmp (arg, "--no-verify-crc") == 0) {
+			otezip_verify_crc = 0;
 		} else if (strcmp (arg, "--ignore-zipbomb") == 0) {
 			/* explicit, dangerous override: allow archives that claim huge
 			 * uncompressed sizes. This bypasses internal safety checks. */
