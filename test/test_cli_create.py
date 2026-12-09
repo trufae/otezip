@@ -40,7 +40,13 @@ def main():
             output.mkdir()
             run(executable, output, "-x", "../test.zip", "--verify-crc")
             assert (output / "test.ctex").read_bytes() == payload
-    print("PASS: CLI archive creation, listing and extraction")
+        (directory / "append.ctex").write_bytes(payload[::-1])
+        run(executable, directory, "-a", "test.zip", "append.ctex", "-z", "deflate")
+        with zipfile.ZipFile(directory / "test.zip") as archive:
+            assert archive.namelist() == ["test.ctex", "append.ctex"]
+            assert archive.read("test.ctex") == payload
+            assert archive.read("append.ctex") == payload[::-1]
+    print("PASS: CLI archive creation, listing, extraction and append")
 
 
 if __name__ == "__main__":

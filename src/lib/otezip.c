@@ -30,11 +30,15 @@
 #if defined(_WIN32) || defined(_WIN64)
 #include <io.h>
 #include <direct.h>
+#include <windows.h>
 #define unlink _unlink
 #define otezip_seek _fseeki64
 #define otezip_tell _ftelli64
 #else
 #include <unistd.h>
+#if !defined(__wasi__)
+#include <sys/file.h>
+#endif
 #define otezip_seek fseeko
 #define otezip_tell ftello
 #endif
@@ -189,6 +193,7 @@ static void otezip_wr32(uint8_t *p, uint32_t v) {
 typedef struct otezip_input {
 	FILE *fp;
 	zip_source_t *source;
+	struct otezip_append *append;
 	uint64_t size;
 	size_t refs;
 	otezip_limits limits;
@@ -198,6 +203,8 @@ typedef struct otezip_input {
 	int verify_crc;
 	int legacy_codecs;
 } otezip_input;
+
+#include "append.inc.c"
 
 #if OTEZIP_ENABLE_BROTLI
 #include "brotli.inc.c"
@@ -217,6 +224,7 @@ static int otezip_input_close(otezip_input *input) {
 		return 0;
 	}
 	int ret = input->fp? fclose (input->fp): 0;
+	otezip_append_free (input->append);
 	zip_source_free (input->source);
 	free (input);
 	return ret;
@@ -833,12 +841,19 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 		mode = "rb";
 		za->mode = 0;
 	}
-	if (strchr (mode, 'w')) {
+	int append = za->mode == 1 && exists && !(flags & ZIP_TRUNCATE);
+	if (flags & ZIP_TRUNCATE && za->mode == 1) {
 		unlink (path);
-		// mkrdir
 	}
 
-	FILE *fp = fopen (path, mode);
+	FILE *fp;
+	if (append) {
+		fp = otezip_open_append (path);
+	} else if (mode[0] == 'w' && !(flags & ZIP_TRUNCATE)) {
+		fp = otezip_open_new_zip (path);
+	} else {
+		fp = fopen (path, mode);
+	}
 	if (!fp) {
 		if (errorp) {
 			*errorp = ZIP_ER_OPEN;
@@ -871,7 +886,15 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 	otezip_input_init (input);
 	za->input = input;
 	za->fp = fp;
-	if (za->mode == 0 || (exists && ! (flags & ZIP_TRUNCATE))) {
+	if (append && otezip_append_snapshot (input, path) != 0) {
+		if (errorp) {
+			*errorp = ZIP_ER_OPEN;
+		}
+		za->mode = 0;
+		zip_close (za);
+		return NULL;
+	}
+	if (za->mode == 0 || append) {
 		/* Load central directory for existing archive */
 		uint32_t cd_ofs = 0;
 		int load_result = otezip_load_central (za, &cd_ofs);
@@ -893,7 +916,15 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 			return NULL;
 		}
 
-		if (za->mode == 1) {
+		if (append) {
+			if (otezip_stage_append (za, cd_ofs) != 0) {
+				if (errorp) {
+					*errorp = ZIP_ER_OPEN;
+				}
+				za->mode = 0;
+				zip_close (za);
+				return NULL;
+			}
 			za->next_index = za->n_entries;
 			za->write_offset = cd_ofs;
 		}
@@ -933,8 +964,11 @@ static int otezip_compress_data(const uint8_t *in_buf, size_t in_size, uint8_t *
 /* Add file to ZIP archive */
 static int otezip_write_entry(zip_t *za, struct otezip_entry *e, const uint8_t *data) {
 	uint64_t end = za->write_offset + 30u + strlen (e->name) + e->comp_size;
-	if (za->write_failed || end > UINT32_MAX ||
-		otezip_seek (za->fp, (int64_t)za->write_offset, SEEK_SET) != 0) {
+	if (za->write_failed || end > UINT32_MAX) {
+		return -1;
+	}
+	if (otezip_seek (za->fp, (int64_t)za->write_offset, SEEK_SET) != 0) {
+		za->write_failed = 1;
 		return -1;
 	}
 	if (!otezip_write_local_header (za->fp, e->name, e->method, e->comp_size, e->uncomp_size, e->crc32) ||
@@ -1133,8 +1167,18 @@ int zip_close(zip_t *za) {
 	}
 	/* Finalize archive if in write mode */
 	int finalize_ret = 0;
-	if (za->mode == 1) {
+	otezip_append *append = za->input->append;
+	int changed = !append || za->write_offset != append->original_offset;
+	if (za->mode == 1 && (changed || za->write_failed)) {
 		finalize_ret = otezip_finalize_archive (za);
+		if (finalize_ret == 0 && append) {
+			finalize_ret = otezip_publish_append (za);
+		}
+	}
+	/* Readers can outlive the archive. Release the append lock at close,
+	 * while their reference keeps the staged input available. */
+	if (append && za->input->refs > 1) {
+		otezip_append_unlock (append);
 	}
 
 	if (otezip_input_close (za->input) != 0 && finalize_ret == 0) {
