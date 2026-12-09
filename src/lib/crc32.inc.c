@@ -1,3 +1,9 @@
+/* The ARM CRC instruction set includes the IEEE polynomial used by ZIP. */
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <arm_acle.h>
+#define OTEZIP_ARM_CRC32 1
+#endif
+
 /* CRC-32 polynomial table (reversed) */
 // clang-format off
 static const uint32_t crc32_table[256] = {
@@ -40,6 +46,15 @@ static const uint32_t crc32_table[256] = {
 static uint32_t otezip_crc32(uint32_t crc, const void *buf, size_t len) {
 	const uint8_t *p = (const uint8_t *)buf;
 	crc = ~crc;
+#ifdef OTEZIP_ARM_CRC32
+	while (len >= sizeof (uint64_t)) {
+		uint64_t word;
+		memcpy (&word, p, sizeof (word));
+		crc = __crc32d (crc, word);
+		p += sizeof (word);
+		len -= sizeof (word);
+	}
+#endif
 	for (size_t i = 0; i < len; i++) {
 		crc = crc32_table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
 	}
