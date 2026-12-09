@@ -45,17 +45,67 @@ static const uint32_t crc32_table[256] = {
 };
 // clang-format on
 
+#ifdef OTEZIP_ARM_CRC32
+#define CRC_LANE_SIZE 1024u
+
+/* Raw IEEE CRC states multiplied by x^(8 * CRC_LANE_SIZE), in reflected
+ * representation. Each row gives the result for a nibble at that position. */
+static const uint32_t crc_lane_shift[8][16] = {
+	{ 0x00000000, 0xf891f16f, 0x2a52e49f, 0xd2c315f0, 0x54a5c93e, 0xac343851, 0x7ef72da1, 0x8666dcce,
+	  0xa94b927c, 0x51da6313, 0x831976e3, 0x7b88878c, 0xfdee5b42, 0x057faa2d, 0xd7bcbfdd, 0x2f2d4eb2 },
+	{ 0x00000000, 0x89e622b9, 0xc8bd4333, 0x415b618a, 0x4a0b8027, 0xc3eda29e, 0x82b6c314, 0x0b50e1ad,
+	  0x9417004e, 0x1df122f7, 0x5caa437d, 0xd54c61c4, 0xde1c8069, 0x57faa2d0, 0x16a1c35a, 0x9f47e1e3 },
+	{ 0x00000000, 0xf35f06dd, 0x3dcf0bfb, 0xce900d26, 0x7b9e17f6, 0x88c1112b, 0x46511c0d, 0xb50e1ad0,
+	  0xf73c2fec, 0x04632931, 0xcaf32417, 0x39ac22ca, 0x8ca2381a, 0x7ffd3ec7, 0xb16d33e1, 0x4232353c },
+	{ 0x00000000, 0x35095999, 0x6a12b332, 0x5f1beaab, 0xd4256664, 0xe12c3ffd, 0xbe37d556, 0x8b3e8ccf,
+	  0x733bca89, 0x46329310, 0x192979bb, 0x2c202022, 0xa71eaced, 0x9217f574, 0xcd0c1fdf, 0xf8054646 },
+	{ 0x00000000, 0xe6779512, 0x179e2c65, 0xf1e9b977, 0x2f3c58ca, 0xc94bcdd8, 0x38a274af, 0xded5e1bd,
+	  0x5e78b194, 0xb80f2486, 0x49e69df1, 0xaf9108e3, 0x7144e95e, 0x97337c4c, 0x66dac53b, 0x80ad5029 },
+	{ 0x00000000, 0xbcf16328, 0xa293c011, 0x1e62a339, 0x9e568663, 0x22a7e54b, 0x3cc54672, 0x8034255a,
+	  0xe7dc0a87, 0x5b2d69af, 0x454fca96, 0xf9bea9be, 0x798a8ce4, 0xc57befcc, 0xdb194cf5, 0x67e82fdd },
+	{ 0x00000000, 0x14c9134f, 0x2992269e, 0x3d5b35d1, 0x53244d3c, 0x47ed5e73, 0x7ab66ba2, 0x6e7f78ed,
+	  0xa6489a78, 0xb2818937, 0x8fdabce6, 0x9b13afa9, 0xf56cd744, 0xe1a5c40b, 0xdcfef1da, 0xc837e295 },
+	{ 0x00000000, 0x97e032b1, 0xf4b16323, 0x63515192, 0x3213c007, 0xa5f3f2b6, 0xc6a2a324, 0x51429195,
+	  0x6427800e, 0xf3c7b2bf, 0x9096e32d, 0x0776d19c, 0x56344009, 0xc1d472b8, 0xa285232a, 0x3565119b },
+};
+
+static inline uint32_t crc_shift_lane(uint32_t crc) {
+	uint32_t shifted = 0;
+	for (unsigned i = 0; i < 8; i++) {
+		shifted ^= crc_lane_shift[i][crc & 15];
+		crc >>= 4;
+	}
+	return shifted;
+}
+
+static inline uint64_t crc_load64(const uint8_t *p) {
+	uint64_t word;
+	memcpy (&word, p, sizeof (word));
+	return word;
+}
+#endif
+
 /* Calculate CRC-32 checksum (standard reversed polynomial) */
 static uint32_t otezip_crc32(uint32_t crc, const void *buf, size_t len) {
 	const uint8_t *p = (const uint8_t *)buf;
 	crc = ~crc;
 #ifdef OTEZIP_ARM_CRC32
+	/* Use separate dependency chains, then combine the raw states in file order. */
+	while (len >= 3 * CRC_LANE_SIZE) {
+		uint32_t middle = 0, last = 0;
+		for (size_t i = 0; i < CRC_LANE_SIZE; i += sizeof (uint64_t)) {
+			crc = __crc32d (crc, crc_load64 (p + i));
+			middle = __crc32d (middle, crc_load64 (p + CRC_LANE_SIZE + i));
+			last = __crc32d (last, crc_load64 (p + 2 * CRC_LANE_SIZE + i));
+		}
+		crc = crc_shift_lane (crc_shift_lane (crc) ^ middle) ^ last;
+		p += 3 * CRC_LANE_SIZE;
+		len -= 3 * CRC_LANE_SIZE;
+	}
 	while (len >= sizeof (uint64_t)) {
-		uint64_t word;
-		memcpy (&word, p, sizeof (word));
-		crc = __crc32d (crc, word);
-		p += sizeof (word);
-		len -= sizeof (word);
+		crc = __crc32d (crc, crc_load64 (p));
+		p += sizeof (uint64_t);
+		len -= sizeof (uint64_t);
 	}
 #endif
 	for (size_t i = 0; i < len; i++) {
