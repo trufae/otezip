@@ -48,6 +48,8 @@
 #define PATH_MAX 4096
 #endif
 
+static int g_legacy_codecs;
+
 /* Force overwrite flag (set via -f / --force) */
 static int g_force = 0;
 
@@ -96,21 +98,7 @@ static void usage(void) {
 #ifdef OTEZIP_ENABLE_DEFLATE
 	puts ("      deflate   Use deflate compression");
 #endif
-#ifdef OTEZIP_ENABLE_ZSTD
-	puts ("      zstd      Use zstd compression");
-#endif
-#ifdef OTEZIP_ENABLE_LZMA
-	puts ("      lzma      Use LZMA compression");
-#endif
-#ifdef OTEZIP_ENABLE_LZ4
-	puts ("      lz4       Use LZ4 compression");
-#endif
-#ifdef OTEZIP_ENABLE_BROTLI
-	puts ("      brotli    Use Brotli compression");
-#endif
-#ifdef OTEZIP_ENABLE_LZFSE
-	puts ("      lzfse     Use LZFSE compression");
-#endif
+	puts ("  --legacy-codecs Use private codecs from older OTEZIP releases (zstd, lzma, brotli, lzfse)");
 	puts ("  -P<policy>, --policy=<policy>  Extraction policy for suspicious entries\n"
 	"      reject (default)  - reject entries with absolute paths, empty names, '..' that escape, or symlink parents\n"
 	"      strip             - remove leading '..' components that would escape (e.g., '../../a' -> 'a')\n"
@@ -153,10 +141,10 @@ static int create_or_add_files(const char *path, char **files, int num_files, in
 		return 1;
 	}
 
-	/* Modify next entry to add to use specified compression method */
-	if (compression_method != 0) {
-		/* For this mzip structure, store the compression method in the archive */
-		((struct zip *)za)->default_method = compression_method;
+	otezip_set_legacy_codecs (za, g_legacy_codecs);
+	if (otezip_set_default_method (za, compression_method) != 0) {
+		zip_close (za);
+		return 1;
 	}
 
 	int failures = 0;
@@ -692,6 +680,7 @@ static int extract_all(const char *path) {
 		return 1;
 	}
 
+	otezip_set_legacy_codecs (za, g_legacy_codecs);
 	mode_t allowed_mode = 0777;
 #ifndef _WIN32
 	mode_t mask = umask (0);
@@ -1058,6 +1047,8 @@ int main(int argc, char **argv) {
 				free (files_to_add);
 				return 1;
 			}
+		} else if (strcmp (arg, "--legacy-codecs") == 0) {
+			g_legacy_codecs = 1;
 		} else if (strcmp (arg, "--verify-crc") == 0) {
 			/* enable strict CRC verification in the mzip backend */
 			otezip_verify_crc = 1;
@@ -1083,6 +1074,11 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 
+	if ((mode_create || mode_append) && !otezip_method_is_supported (compression_method, g_legacy_codecs)) {
+		fprintf (stderr, "Compression method requires --legacy-codecs\n");
+		free (files_to_add);
+		return 1;
+	}
 	int ret = 1;
 	if (mode_list) {
 		ret = list_files (zip_path);

@@ -63,7 +63,7 @@ int main(void) {
 
 	int err = 0;
 	zip_t *za = zip_open (path, ZIP_CREATE | ZIP_TRUNCATE, &err);
-	if (!za || add_entry (za, "store", OTEZIP_METHOD_STORE, DATA_SIZE) || add_entry (za, "deflate", OTEZIP_METHOD_DEFLATE, DATA_SIZE) ||
+	if (!za || otezip_set_legacy_codecs (za, 1) != 0 || add_entry (za, "store", OTEZIP_METHOD_STORE, DATA_SIZE) || add_entry (za, "deflate", OTEZIP_METHOD_DEFLATE, DATA_SIZE) ||
 		add_entry (za, "lzma", OTEZIP_METHOD_LZMA, DATA_SIZE) || add_entry (za, "brotli", OTEZIP_METHOD_BROTLI, DATA_SIZE) ||
 		add_entry (za, "empty", OTEZIP_METHOD_DEFLATE, 0) || zip_close (za) != 0) {
 		fprintf (stderr, "FAIL: could not write test archive\n");
@@ -74,6 +74,12 @@ int main(void) {
 	za = zip_open (path, ZIP_RDONLY, &err);
 	if (!za) {
 		fprintf (stderr, "FAIL: zip_open (err=%d)\n", err);
+		unlink (path);
+		return 1;
+	}
+	if (zip_fopen_index (za, 2, 0) != NULL || otezip_set_legacy_codecs (za, 1) != 0) {
+		fprintf (stderr, "FAIL: method 14 should require explicit legacy compatibility\n");
+		zip_close (za);
 		unlink (path);
 		return 1;
 	}

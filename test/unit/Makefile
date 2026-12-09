@@ -15,9 +15,9 @@ LIBRARY = test_empty_zip test_zipbomb test_append_badzip test_zip_overlap test_s
 	test_set_file_compression test_stream_read
 TESTS = test_deflate $(STANDALONE) $(LIBRARY)
 
-# Known failures from open bugs in BUGSTODO.md (#18, #33, #37). They still run;
+# Known failures from open bugs in BUGSTODO.md (#33, #37). They still run;
 # one that starts passing fails the run until it is removed from this list.
-XFAIL = test_set_file_compression test_lzma test_zstd
+XFAIL = test_lzma test_zstd
 
 all: $(TESTS)
 

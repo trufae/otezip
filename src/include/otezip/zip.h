@@ -8,7 +8,7 @@
  *   zip_close
  *   zip_get_num_files
  *   zip_name_locate
- *   zip_fopen_index    (returns the **whole** uncompressed file in memory)
+ *   zip_fopen_index    (opens an entry for reading via zip_fread)
  *   zip_fclose
  *   zip_source_buffer  (for adding files)
  *   zip_file_add       (add file to archive)
@@ -251,6 +251,11 @@ extern int otezip_verify_crc; /* default copied at archive open */
 extern uint64_t otezip_max_expansion_ratio;
 extern uint64_t otezip_max_expansion_slack;
 extern int otezip_ignore_zipbomb;
+
+/* Private legacy codecs are disabled for normal ZIP reads and writes. */
+int otezip_set_legacy_codecs(zip_t *za, int enabled);
+int otezip_method_is_supported(int method, int legacy);
+int otezip_set_default_method(zip_t *za, int method);
 
 /* Helper function to get compression method ID from string name.
  * Returns the OTEZIP_METHOD_* value or -1 if invalid/not supported. */
