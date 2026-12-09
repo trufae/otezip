@@ -101,12 +101,12 @@ int main(void) {
 
 	/* A CRC mismatch surfaces at the end of the stream */
 	za->entries[1].crc32 ^= 1;
-	otezip_verify_crc = 1;
+	otezip_set_verify_crc (za, 1);
 	if (read_entry (za, 1, 4096, out, sizeof (out)) != -1) {
 		fprintf (stderr, "FAIL: CRC mismatch accepted with otezip_verify_crc\n");
 		failed = 1;
 	}
-	otezip_verify_crc = 0;
+	otezip_set_verify_crc (za, 0);
 	if (read_entry (za, 1, 4096, out, sizeof (out)) != DATA_SIZE) {
 		fprintf (stderr, "FAIL: CRC mismatch without otezip_verify_crc is not just a warning\n");
 		failed = 1;

@@ -239,8 +239,9 @@ typedef struct {
 /* Set extraction limits before opening the first entry. */
 int otezip_set_limits(zip_t *za, const otezip_limits *limits);
 
-/* Global flag: when non-zero, verify CRC32 on extraction and fail on mismatch. */
-extern int otezip_verify_crc;
+/* CRC is required by default. Change the policy before opening an entry. */
+int otezip_set_verify_crc(zip_t *za, int verify);
+extern int otezip_verify_crc; /* default copied at archive open */
 
 /* Defaults copied into each archive at open time.
  * - otezip_max_expansion_ratio: maximum allowed multiplier (out <= in * ratio + slack)

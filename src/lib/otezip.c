@@ -154,7 +154,7 @@ int otezip_method_from_string(const char *method_name) {
 }
 
 /* Global flag: when non-zero, verify CRC32 on extraction and fail on mismatch. */
-int otezip_verify_crc = 0;
+int otezip_verify_crc = 1;
 
 /* Defaults for expansion protection: allow up to 1000x expansion plus 1 MiB slack.
  * These are conservative defaults to prevent OOM from malicious archives while
@@ -200,10 +200,12 @@ typedef struct otezip_input {
 	uint64_t output_used;
 	uint64_t buffer_used;
 	int opened_entry;
+	int verify_crc;
 } otezip_input;
 
 static void otezip_input_init(otezip_input *input) {
 	input->refs = 1;
+	input->verify_crc = otezip_verify_crc;
 	input->limits.max_buffered_bytes = OTEZIP_MAX_BUFFERED;
 	input->limits.max_total_output = otezip_ignore_zipbomb? UINT64_MAX: OTEZIP_MAX_OUTPUT;
 	input->limits.max_expansion_ratio = otezip_max_expansion_ratio;
@@ -661,11 +663,11 @@ static int otezip_read_compressed(zip_t *za, const struct otezip_entry *e, uint8
 
 /* Compare a computed CRC with the entry's: fatal with otezip_verify_crc,
  * otherwise a warning. Returns 0 if the data is accepted. */
-static int otezip_check_crc(uint32_t expected_crc, uint32_t computed_crc) {
+static int otezip_check_crc(int verify, uint32_t expected_crc, uint32_t computed_crc) {
 	if (computed_crc == expected_crc) {
 		return 0;
 	}
-	if (otezip_verify_crc) {
+	if (verify) {
 		return -1;
 	}
 	fprintf (stderr, "Warning: CRC mismatch (expected 0x%08x, got 0x%08x)\n", expected_crc, computed_crc);
@@ -707,7 +709,7 @@ static int otezip_extract_entry(zip_t *za, struct otezip_entry *e, uint8_t **out
 		}
 	}
 	free (cbuf);
-	if (otezip_check_crc (e->crc32, otezip_crc32 (0, ubuf, e->uncomp_size)) != 0) {
+	if (otezip_check_crc (za->input->verify_crc, e->crc32, otezip_crc32 (0, ubuf, e->uncomp_size)) != 0) {
 		free (ubuf);
 		return -1;
 	}
@@ -723,6 +725,14 @@ static int otezip_is_valid(const zip_t *za) {
 }
 
 /* --------------  public API implementation  --------------- */
+
+int otezip_set_verify_crc(zip_t *za, int verify) {
+	if (!otezip_is_valid (za)) {
+		return -1;
+	}
+	za->input->verify_crc = verify != 0;
+	return 0;
+}
 
 int otezip_set_limits(zip_t *za, const otezip_limits *limits) {
 	if (!otezip_is_valid (za) || !limits || za->input->opened_entry) {
@@ -1164,6 +1174,7 @@ typedef struct {
 	uint32_t capacity;
 	uint32_t crc;
 	uint32_t expected_crc;
+	int verify_crc;
 	int ended; /* decoder reported the end of the stream */
 	int failed;
 } otezip_stream;
@@ -1226,7 +1237,7 @@ static int otezip_stream_finish(otezip_stream *st) {
 	if (st->codec && st->strm.avail_in != 0) {
 		return -1;
 	}
-	return otezip_check_crc (st->expected_crc, st->crc);
+	return otezip_check_crc (st->verify_crc, st->expected_crc, st->crc);
 }
 
 zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
@@ -1278,6 +1289,7 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	st->input = za->input;
 	st->input->refs++;
 	st->expected_crc = e->crc32;
+	st->verify_crc = input->verify_crc;
 	st->next_offset = e->data_ofs;
 	if (codec) {
 		st->input_left = e->comp_size;
