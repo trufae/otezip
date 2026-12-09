@@ -606,7 +606,7 @@ static int inflate_to_file(const uint8_t *input_data, size_t input_size, FILE *f
 	strm.next_in = (uint8_t *)input_data;
 	strm.avail_in = UINT_CLAMP (input_size);
 
-	if (inflateInit2 (&strm, MAX_WBITS + 32) != Z_OK) {
+	if (otezip_inflateInit2 (&strm, MAX_WBITS + 32) != Z_OK) {
 		fprintf (stderr, "inflateInit2 failed\n");
 		return -1;
 	}
@@ -622,7 +622,7 @@ static int inflate_to_file(const uint8_t *input_data, size_t input_size, FILE *f
 		strm.next_out = chunk;
 		strm.avail_out = sizeof (chunk);
 		uLong in_before = strm.total_in;
-		int ret = inflate (&strm, Z_NO_FLUSH);
+		int ret = otezip_inflate (&strm, Z_NO_FLUSH);
 		size_t have = sizeof (chunk) - strm.avail_out;
 		if (have > 0 && fwrite (chunk, 1, have, fout) != have) {
 			fprintf (stderr, "Failed to write output file\n");
@@ -644,7 +644,7 @@ static int inflate_to_file(const uint8_t *input_data, size_t input_size, FILE *f
 	}
 
 	*out_size = (size_t)strm.total_out;
-	inflateEnd (&strm);
+	otezip_inflateEnd (&strm);
 	return ok? 0: -1;
 }
 
@@ -655,7 +655,7 @@ static uint8_t *deflate_to_gzip(const uint8_t *input_data, size_t input_size, si
 	z_stream strm;
 	memset (&strm, 0, sizeof (strm));
 
-	if (deflateInit2 (&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+	if (otezip_deflateInit2 (&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
 		fprintf (stderr, "deflateInit2 failed\n");
 		return NULL;
 	}
@@ -667,7 +667,7 @@ static uint8_t *deflate_to_gzip(const uint8_t *input_data, size_t input_size, si
 	uint8_t *buf = (uint8_t *)malloc (alloc);
 	if (!buf) {
 		fprintf (stderr, "Out of memory for output buffer\n");
-		deflateEnd (&strm);
+		otezip_deflateEnd (&strm);
 		return NULL;
 	}
 
@@ -676,9 +676,9 @@ static uint8_t *deflate_to_gzip(const uint8_t *input_data, size_t input_size, si
 	strm.next_out = buf;
 	strm.avail_out = UINT_CLAMP (alloc);
 
-	int ret = deflate (&strm, Z_FINISH);
+	int ret = otezip_deflate (&strm, Z_FINISH);
 	*out_size = (size_t)(strm.next_out - buf);
-	deflateEnd (&strm);
+	otezip_deflateEnd (&strm);
 	if (ret != Z_STREAM_END) {
 		fprintf (stderr, "deflate failed: %d\n", ret);
 		free (buf);

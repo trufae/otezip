@@ -67,22 +67,33 @@ typedef void (*free_func)(voidpf opaque, voidpf address);
 extern "C" {
 #endif
 
-int inflateInit2(z_stream *strm, int windowBits);
-int inflateInit2_(z_stream *strm, int windowBits, const char *version, int stream_size);
-int inflate(z_stream *strm, int flush);
-int inflateEnd(z_stream *strm);
+int otezip_inflateInit2(z_stream *strm, int windowBits);
+int otezip_inflateInit2_(z_stream *strm, int windowBits, const char *version, int stream_size);
+int otezip_inflate(z_stream *strm, int flush);
+int otezip_inflateEnd(z_stream *strm);
 
-int deflateInit2(z_stream *strm, int level, int method, int windowBits, int memLevel, int strategy);
-int deflateInit2_(z_stream *strm, int level, int method, int windowBits, int memLevel, int strategy, const char *version, int stream_size);
-int deflate(z_stream *strm, int flush);
-int deflateEnd(z_stream *strm);
+int otezip_deflateInit2(z_stream *strm, int level, int method, int windowBits, int memLevel, int strategy);
+int otezip_deflateInit2_(z_stream *strm, int level, int method, int windowBits, int memLevel, int strategy, const char *version, int stream_size);
+int otezip_deflate(z_stream *strm, int flush);
+int otezip_deflateEnd(z_stream *strm);
 
 #ifdef __cplusplus
 }
 #endif
 
+/* Source compatibility for consumers of this header's codec API. */
+#ifndef OTEZIP_ZLIB_NO_LEGACY_NAMES
+#define inflateInit2_ otezip_inflateInit2_
+#define inflateInit2 otezip_inflateInit2
+#define inflateEnd otezip_inflateEnd
+#define inflate otezip_inflate
+#define deflateInit2_ otezip_deflateInit2_
+#define deflateInit2 otezip_deflateInit2
+#define deflateEnd otezip_deflateEnd
+#define deflate otezip_deflate
 /* Convenience macros */
-#define inflateInit(strm) inflateInit2 ((strm), MAX_WBITS)
-#define deflateInit(strm, level) deflateInit2 ((strm), (level), Z_DEFLATED, MAX_WBITS, 8, Z_DEFAULT_STRATEGY)
+#define inflateInit(strm) otezip_inflateInit2 ((strm), MAX_WBITS)
+#define deflateInit(strm, level) otezip_deflateInit2 ((strm), (level), Z_DEFLATED, MAX_WBITS, 8, Z_DEFAULT_STRATEGY)
+#endif
 
 #endif /* OTEZIP_ZLIB_H */

@@ -150,13 +150,13 @@ static int write_huffman_code(z_stream *strm, deflate_state *state, uint16_t cod
 /* ----------- Main encoder API functions ----------- */
 
 /* Compatibility wrapper for zlib */
-int deflateInit2_(z_stream *strm, int level, int method, int windowBits, int memLevel, int strategy, const char *version, int stream_size) {
+int otezip_deflateInit2_(z_stream *strm, int level, int method, int windowBits, int memLevel, int strategy, const char *version, int stream_size) {
 	(void)version; /* Unused */
 	(void)stream_size; /* Unused */
-	return deflateInit2 (strm, level, method, windowBits, memLevel, strategy);
+	return otezip_deflateInit2 (strm, level, method, windowBits, memLevel, strategy);
 }
 
-int deflateInit2(z_stream *strm, int level, int method, int windowBits, int memLevel, int strategy) {
+int otezip_deflateInit2(z_stream *strm, int level, int method, int windowBits, int memLevel, int strategy) {
 	if (!strm) {
 		return Z_STREAM_ERROR;
 	}
@@ -219,7 +219,7 @@ int deflateInit2(z_stream *strm, int level, int method, int windowBits, int memL
 	return Z_OK;
 }
 
-int deflate(z_stream *strm, int flush) {
+int otezip_deflate(z_stream *strm, int flush) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -506,7 +506,7 @@ int deflate(z_stream *strm, int flush) {
 	return flush == Z_FINISH? Z_STREAM_END: Z_OK;
 }
 
-int deflateEnd(z_stream *strm) {
+int otezip_deflateEnd(z_stream *strm) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}

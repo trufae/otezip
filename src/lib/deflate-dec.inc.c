@@ -459,13 +459,13 @@ static int skip_zlib_header(const uint8_t *buf, size_t len) {
 }
 
 /* Compatibility wrapper for zlib */
-int inflateInit2_(z_stream *strm, int windowBits, const char *version, int stream_size) {
+int otezip_inflateInit2_(z_stream *strm, int windowBits, const char *version, int stream_size) {
 	(void)version; /* Unused */
 	(void)stream_size; /* Unused */
-	return inflateInit2 (strm, windowBits);
+	return otezip_inflateInit2 (strm, windowBits);
 }
 
-int inflateInit2(z_stream *strm, int windowBits) {
+int otezip_inflateInit2(z_stream *strm, int windowBits) {
 	if (!strm) {
 		return Z_STREAM_ERROR;
 	}
@@ -559,7 +559,7 @@ static int do_copy_from_window(z_stream *strm, inflate_state *state, int length,
 	return Z_OK;
 }
 
-int inflate(z_stream *strm, int flush) {
+int otezip_inflate(z_stream *strm, int flush) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -856,7 +856,7 @@ int inflate(z_stream *strm, int flush) {
 	return Z_BUF_ERROR;
 }
 
-int inflateEnd(z_stream *strm) {
+int otezip_inflateEnd(z_stream *strm) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
