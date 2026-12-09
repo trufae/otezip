@@ -8,6 +8,17 @@ typedef enum {
 	WRAP_AUTO = 3 /* Auto-detect zlib or gzip */
 } wrap_format;
 
+#define INFLATE_ROOT_BITS 9
+#define INFLATE_ROOT_SIZE (1u << INFLATE_ROOT_BITS)
+
+typedef struct {
+	uint16_t lookup[INFLATE_ROOT_SIZE];
+	uint16_t first[16];
+	uint16_t base[16];
+	uint16_t count[16];
+	uint16_t symbols[288];
+} inflate_table;
+
 /* Internal state for inflate */
 typedef struct {
 	/* Input state */
@@ -16,8 +27,8 @@ typedef struct {
 	int final_block; /* Is this the final block? */
 
 	/* Huffman tables */
-	huffman_table literals; /* Literal/length codes */
-	huffman_table distances; /* Distance codes */
+	inflate_table literals; /* Literal/length codes */
+	inflate_table distances; /* Distance codes */
 
 	/* Current state */
 	int state; /* Current state of processing */
@@ -50,91 +61,109 @@ static inline void window_put(inflate_state *state, uint8_t byte) {
 	}
 }
 
-/* Get a bit from the input stream */
-
-static int get_bit(z_stream *strm, inflate_state *state) {
-	if (state->bits_in_buffer == 0) {
-		/* Need to load a new byte */
-		if (strm->avail_in == 0) {
-			return -1; /* No more input */
-		}
-
-		state->bit_buffer = *strm->next_in++;
-		strm->avail_in--;
-		strm->total_in++;
-		state->bits_in_buffer = 8;
+static inline uint32_t peek_bits(const z_stream *strm, const inflate_state *state,
+		unsigned want, unsigned *have) {
+	uint32_t value = state->bit_buffer;
+	unsigned bits = state->bits_in_buffer;
+	for (unsigned i = 0; bits < want && i < strm->avail_in; i++, bits += 8) {
+		value |= (uint32_t)strm->next_in[i] << bits;
 	}
-
-	int bit = state->bit_buffer & 1;
-	state->bit_buffer >>= 1;
-	state->bits_in_buffer--;
-	return bit;
+	*have = bits;
+	return value;
 }
 
-/* Get n bits from the input stream (right-aligned) */
-static int get_bits(z_stream *strm, inflate_state *state, int n) {
-	/* Fast path: if we have enough bits in buffer, use them directly */
-	if (state->bits_in_buffer >= (uint32_t)n) {
-		int result = state->bit_buffer &((1 << n) - 1);
-		state->bit_buffer >>= n;
-		state->bits_in_buffer -= (uint32_t)n;
-		return result;
+static inline void drop_bits(z_stream *strm, inflate_state *state, uint32_t value, unsigned n) {
+	unsigned bits = state->bits_in_buffer;
+	if (n > bits) {
+		unsigned bytes = (n - bits + 7) / 8;
+		strm->next_in += bytes;
+		strm->avail_in -= bytes;
+		strm->total_in += bytes;
+		bits += bytes * 8;
 	}
-
-	/* Slow path: need to get more bits from input */
-	int result = 0;
-	for (int i = 0; i < n; i++) {
-		int bit = get_bit (strm, state);
-		if (bit < 0) {
-			return -1; /* Error - not enough input */
-		}
-		result |= (bit << i);
-	}
-	return result;
+	state->bits_in_buffer = bits - n;
+	state->bit_buffer = (value >> n) & ((1u << state->bits_in_buffer) - 1);
 }
 
-/* Build Huffman tree from code lengths */
-static int build_huffman_tree(huffman_table *table, const uint8_t *lengths, int num_codes, int complete) {
-	/* Count the number of codes for each code length */
-	uint16_t bl_count[16] = { 0 };
-	int max_length = 0;
+static int get_bits(z_stream *strm, inflate_state *state, unsigned n) {
+	unsigned have;
+	uint32_t value = peek_bits (strm, state, n, &have);
+	if (have < n) {
+		return -1;
+	}
+	drop_bits (strm, state, value, n);
+	return value & ((1u << n) - 1);
+}
+
+static int build_huffman_tree(inflate_table *table, const uint8_t *lengths, int num_codes, int complete) {
+	memset (table, 0, sizeof (*table));
+	unsigned max_length = 0;
 	for (int i = 0; i < num_codes; i++) {
-		if (lengths[i] > 15) {
-			return Z_DATA_ERROR; /* Invalid code length */
+		unsigned len = lengths[i];
+		if (len > 15) {
+			return Z_DATA_ERROR;
 		}
-		if (lengths[i] > 0) {
-			bl_count[lengths[i]]++;
-			max_length = lengths[i] > max_length? lengths[i]: max_length;
+		if (len) {
+			table->count[len]++;
+			if (len > max_length) {
+				max_length = len;
+			}
 		}
 	}
-
-	/* Find the numerical value of the smallest code for each code length */
 	uint16_t next_code[16] = { 0 };
-	uint16_t code = 0;
+	uint16_t next_symbol[16] = { 0 };
 	int left = 1;
-	for (int bits = 1; bits <= 15; bits++) {
-		left = (left << 1) - bl_count[bits];
+	for (unsigned len = 1; len <= 15; len++) {
+		left = (left << 1) - table->count[len];
 		if (left < 0) {
 			return Z_DATA_ERROR;
 		}
-		code = (code + bl_count[bits - 1]) << 1;
-		next_code[bits] = code;
+		table->first[len] = next_code[len] = (table->first[len - 1] + table->count[len - 1]) << 1;
+		table->base[len] = next_symbol[len] = table->base[len - 1] + table->count[len - 1];
 	}
 	if (left && (complete || max_length > 1)) {
 		return Z_DATA_ERROR;
 	}
-
-	/* Assign codes to symbols */
-	for (int i = 0; i < num_codes; i++) {
-		if (lengths[i] > 0) {
-			table->codes[i] = next_code[lengths[i]]++;
-			table->lengths[i] = lengths[i];
-		} else {
-			table->lengths[i] = 0;
+	for (int symbol = 0; symbol < num_codes; symbol++) {
+		unsigned len = lengths[symbol];
+		if (!len) {
+			continue;
+		}
+		unsigned code = next_code[len]++;
+		table->symbols[next_symbol[len]++] = (uint16_t)symbol;
+		if (len <= INFLATE_ROOT_BITS) {
+			unsigned reversed = 0;
+			for (unsigned bit = 0; bit < len; bit++, code >>= 1) {
+				reversed = (reversed << 1) | (code & 1);
+			}
+			for (unsigned i = reversed; i < INFLATE_ROOT_SIZE; i += 1u << len) {
+				table->lookup[i] = (uint16_t)((symbol << 4) | len);
+			}
 		}
 	}
-	table->count = num_codes;
 	return Z_OK;
+}
+
+static inline int decode_symbol(z_stream *strm, inflate_state *state, const inflate_table *table) {
+	unsigned have;
+	uint32_t value = peek_bits (strm, state, INFLATE_ROOT_BITS, &have);
+	unsigned entry = table->lookup[value & (INFLATE_ROOT_SIZE - 1)];
+	unsigned len = entry & 15;
+	if (len && len <= have) {
+		drop_bits (strm, state, value, len);
+		return (int)(entry >> 4);
+	}
+	value = peek_bits (strm, state, 15, &have);
+	unsigned code = 0;
+	for (len = 1; len <= 15 && len <= have; len++) {
+		code = (code << 1) | ((value >> (len - 1)) & 1);
+		unsigned index = code - table->first[len];
+		if (index < table->count[len]) {
+			drop_bits (strm, state, value, len);
+			return table->symbols[table->base[len] + index];
+		}
+	}
+	return have < 15? Z_BUF_ERROR: Z_DATA_ERROR;
 }
 
 /* Read dynamic Huffman tables */
@@ -178,7 +207,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 	}
 
 	/* Build code lengths Huffman tree */
-	huffman_table cl_table;
+	inflate_table cl_table;
 	if (build_huffman_tree (&cl_table, cl_lengths, 19, 1) != Z_OK) {
 		return Z_DATA_ERROR;
 	}
@@ -188,34 +217,9 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 	uint8_t ll_lengths[LL_LENGTHS_MAX] = { 0 }; /* Literal/length + distance code lengths */
 	int index = 0;
 	while (index < hlit + hdist && index < LL_LENGTHS_MAX) {
-		/* Decode code length */
-		int code = 0;
-		int len = 0;
-
-		/* Decode Huffman code */
-		for (len = 1; len <= 15; len++) {
-			int bit = get_bit (strm, state);
-			if (bit < 0) {
-				return Z_DATA_ERROR;
-			}
-			code = (code << 1) | bit;
-
-			/* Check if this code matches */
-			int found = -1;
-			for (int i = 0; i < 19; i++) {
-				if (cl_table.lengths[i] == len && cl_table.codes[i] == code) {
-					found = i;
-					break;
-				}
-			}
-			if (found >= 0) {
-				code = found;
-				break;
-			}
-		}
-
-		if (len > 15) {
-			return Z_DATA_ERROR; /* Invalid Huffman code */
+		int code = decode_symbol (strm, state, &cl_table);
+		if (code < 0) {
+			return Z_DATA_ERROR;
 		}
 
 		/* Process code */
@@ -291,6 +295,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 static int read_stored_header(z_stream *strm, inflate_state *state) {
 	/* Skip any remaining bits in current byte */
 	state->bits_in_buffer = 0;
+	state->bit_buffer = 0;
 
 	/* Read length and negated length */
 	if (strm->avail_in < 4) {
@@ -312,6 +317,29 @@ static int read_stored_header(z_stream *strm, inflate_state *state) {
 	return Z_OK;
 }
 
+static void window_append(inflate_state *state, const uint8_t *data, unsigned n) {
+	unsigned size = state->window_size;
+	if (n >= size) {
+		memcpy (state->window, data + n - size, size);
+		state->window_pos = 0;
+		state->window_have = size;
+		return;
+	}
+	unsigned first = size - state->window_pos;
+	if (first > n) {
+		first = n;
+	}
+	memcpy (state->window + state->window_pos, data, first);
+	if (first < n) {
+		memcpy (state->window, data + first, n - first);
+	}
+	state->window_pos = (state->window_pos + n) & (size - 1);
+	state->window_have += n;
+	if (state->window_have > size) {
+		state->window_have = size;
+	}
+}
+
 /* Copy as much stored data as input and output allow */
 static void copy_stored_data(z_stream *strm, inflate_state *state) {
 	uint32_t n = state->stored_left;
@@ -321,10 +349,11 @@ static void copy_stored_data(z_stream *strm, inflate_state *state) {
 	if (n > strm->avail_out) {
 		n = strm->avail_out;
 	}
-	memcpy (strm->next_out, strm->next_in, n);
-	for (uint32_t i = 0; i < n; i++) {
-		window_put (state, strm->next_in[i]);
+	if (!n) {
+		return;
 	}
+	memcpy (strm->next_out, strm->next_in, n);
+	window_append (state, strm->next_in, n);
 	strm->next_in += n;
 	strm->avail_in -= n;
 	strm->total_in += n;
@@ -536,15 +565,29 @@ int otezip_inflateInit2(z_stream *strm, int windowBits) {
 
 /* Helper to copy bytes from sliding window - handles partial copies */
 static int do_copy_from_window(z_stream *strm, inflate_state *state, int length, int distance) {
-	/* Copy as many bytes as we can */
-	while (length > 0 && strm->avail_out > 0) {
-		uint8_t byte = state->window[(state->window_pos - distance) &(state->window_size - 1)];
-		*strm->next_out++ = byte;
-		strm->avail_out--;
-		strm->total_out++;
-
-		window_put (state, byte);
-		length--;
+	unsigned n = (unsigned)length < strm->avail_out? (unsigned)length: strm->avail_out;
+	if (n) {
+		uint8_t *out = strm->next_out;
+		unsigned seed = (unsigned)distance < n? (unsigned)distance: n;
+		unsigned pos = (state->window_pos - (unsigned)distance) & (state->window_size - 1);
+		unsigned first = state->window_size - pos;
+		if (first > seed) {
+			first = seed;
+		}
+		memcpy (out, state->window + pos, first);
+		if (first < seed) {
+			memcpy (out + first, state->window, seed - first);
+		}
+		for (unsigned copied = seed; copied < n;) {
+			unsigned step = copied < n - copied? copied: n - copied;
+			memcpy (out + copied, out, step);
+			copied += step;
+		}
+		window_append (state, out, n);
+		strm->next_out += n;
+		strm->avail_out -= n;
+		strm->total_out += n;
+		length -= (int)n;
 	}
 
 	if (length > 0) {
@@ -626,7 +669,7 @@ int otezip_inflate(z_stream *strm, int flush) {
 		switch (state->state) {
 		case 0: /* Block header */
 			/* Read block header */
-			state->final_block = get_bit (strm, state);
+			state->final_block = get_bits (strm, state, 1);
 			if (state->final_block < 0) {
 				return Z_DATA_ERROR;
 			}
@@ -674,38 +717,10 @@ int otezip_inflate(z_stream *strm, int flush) {
 			break;
 
 		case 2: /* Process literals/lengths */
-			/* This is a simplified implementation to handle fixed Huffman codes */
 			{
-				/* Get a code */
-				int code = 0;
-				int length = 0;
-
-				/* Decode Huffman code - same method for both fixed and dynamic */
-				code = 0;
-				for (length = 1; length <= 15; length++) {
-					int bit = get_bit (strm, state);
-					if (bit < 0) {
-						return Z_DATA_ERROR;
-					}
-					code = (code << 1) | bit;
-
-					/* Look for matching code */
-					int found = -1;
-					for (int i = 0; i < state->literals.count; i++) {
-						if (state->literals.lengths[i] == length &&
-							state->literals.codes[i] == code) {
-							found = i;
-							break;
-						}
-					}
-					if (found >= 0) {
-						code = found;
-						break;
-					}
-				}
-
-				if (length > 15) {
-					return Z_DATA_ERROR; /* Invalid Huffman code */
+				int code = decode_symbol (strm, state, &state->literals);
+				if (code < 0) {
+					return Z_DATA_ERROR;
 				}
 
 				/* Process the code */
@@ -748,31 +763,9 @@ int otezip_inflate(z_stream *strm, int flush) {
 						length += extra;
 					}
 
-					/* Now read distance code - same for fixed and dynamic */
-					int distance_code = -1;
-					code = 0;
-					int len;
-					for (len = 1; len <= 15; len++) {
-						int bit = get_bit (strm, state);
-						if (bit < 0) {
-							return Z_DATA_ERROR;
-						}
-						code = (code << 1) | bit;
-
-						/* Look for matching distance code */
-						for (int i = 0; i < state->distances.count; i++) {
-							if (state->distances.lengths[i] == len &&
-								state->distances.codes[i] == code) {
-								distance_code = i;
-								break;
-							}
-						}
-						if (distance_code >= 0) {
-							break;
-						}
-					}
-					if (len > 15 || distance_code < 0) {
-						return Z_DATA_ERROR; /* Invalid Huffman code */
+					int distance_code = decode_symbol (strm, state, &state->distances);
+					if (distance_code < 0) {
+						return Z_DATA_ERROR;
 					}
 					if (distance_code > 29) {
 						return Z_DATA_ERROR; /* Distance codes 30-31 are reserved */
