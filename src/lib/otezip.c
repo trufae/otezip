@@ -499,10 +499,10 @@ typedef struct {
 
 #ifdef OTEZIP_ENABLE_DEFLATE
 static int otezip_inflate_init(z_stream *strm) {
-	return inflateInit2 (strm, -MAX_WBITS); /* raw deflate, as stored in ZIP */
+	return otezip_inflateInit2 (strm, -MAX_WBITS); /* raw deflate, as stored in ZIP */
 }
 static int otezip_deflate_init(z_stream *strm) {
-	return deflateInit2 (strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+	return otezip_deflateInit2 (strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
 }
 static size_t otezip_deflate_bound(size_t n) {
 	return compressBound ((unsigned long)n);
@@ -543,7 +543,7 @@ static size_t otezip_brotli_bound(size_t n) {
 
 static const otezip_codec otezip_codecs[] = {
 #ifdef OTEZIP_ENABLE_DEFLATE
-	{ OTEZIP_METHOD_DEFLATE, otezip_inflate_init, inflate, inflateEnd, otezip_deflate_init, deflate, deflateEnd, otezip_deflate_bound, 1 },
+	{ OTEZIP_METHOD_DEFLATE, otezip_inflate_init, otezip_inflate, otezip_inflateEnd, otezip_deflate_init, otezip_deflate, otezip_deflateEnd, otezip_deflate_bound, 1 },
 #endif
 #ifdef OTEZIP_ENABLE_ZSTD
 	{ OTEZIP_METHOD_ZSTD, zstdDecompressInit, zstdDecompress, zstdDecompressEnd, otezip_zstd_init, zstdCompress, zstdEnd, otezip_zstd_bound, 0 },
