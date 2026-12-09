@@ -83,6 +83,7 @@ struct otezip_entry {
     uint32_t   local_hdr_ofs;       /* offset of corresponding LFH          */
     uint32_t   comp_size;
     uint32_t   uncomp_size;
+    uint16_t   flags;
     uint16_t   method;              /* 0=store, 8=deflate                   */
     uint32_t   crc32;               /* CRC-32 checksum of uncompressed data */
     uint16_t   file_time;           /* DOS format file time */
@@ -107,6 +108,8 @@ struct zip_file {
     uint8_t   *data;   /* uncompressed data for buffered methods, NULL when streamed */
     uint32_t   size;   /* uncompressed size                          */
     zip_uint64_t pos;  /* current read position for zip_fread       */
+    struct otezip_input *budget;
+    uint64_t   buffer_charge;
     void      *stream; /* internal decoder state when streamed        */
 };
 
@@ -226,10 +229,20 @@ void           zip_stat_init     (zip_stat_t *st);
 } /* extern "C" */
 #endif
 
+typedef struct {
+    uint64_t max_total_output;
+    uint64_t max_buffered_bytes;
+    uint64_t max_expansion_ratio;
+    uint64_t max_expansion_slack;
+} otezip_limits;
+
+/* Set extraction limits before opening the first entry. */
+int otezip_set_limits(zip_t *za, const otezip_limits *limits);
+
 /* Global flag: when non-zero, verify CRC32 on extraction and fail on mismatch. */
 extern int otezip_verify_crc;
 
-/* Zipbomb / expansion protection globals.
+/* Defaults copied into each archive at open time.
  * - otezip_max_expansion_ratio: maximum allowed multiplier (out <= in * ratio + slack)
  * - otezip_max_expansion_slack: additional bytes allowed regardless of ratio
  * - otezip_ignore_zipbomb: when non-zero, skip the expansion checks (CLI override)

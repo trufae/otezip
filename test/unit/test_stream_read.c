@@ -112,6 +112,31 @@ int main(void) {
 		failed = 1;
 	}
 	zip_close (za);
+
+	za = zip_open (path, ZIP_RDONLY, &err);
+	otezip_limits limits = { DATA_SIZE + 100, 1024 * 1024, 1000, 1024 * 1024 };
+	if (!za || otezip_set_limits (za, &limits) != 0) {
+		fprintf (stderr, "FAIL: configure extraction limits\n");
+		failed = 1;
+	} else {
+		zf = zip_fopen_index (za, 0, 0);
+		if (!zf || zip_fread (zf, out, 100) != 100) {
+			fprintf (stderr, "FAIL: read within extraction budget\n");
+			failed = 1;
+		}
+		zip_fclose (zf);
+		if (read_entry (za, 0, sizeof (out), out, sizeof (out)) != DATA_SIZE) {
+			fprintf (stderr, "FAIL: unread bytes were charged to the extraction budget\n");
+			failed = 1;
+		}
+		zf = zip_fopen_index (za, 0, 0);
+		if (zf) {
+			fprintf (stderr, "FAIL: read after exhausting the extraction budget\n");
+			zip_fclose (zf);
+			failed = 1;
+		}
+	}
+	zip_close (za);
 	unlink (path);
 
 	if (!failed) {
