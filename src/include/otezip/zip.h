@@ -18,7 +18,7 @@
  * ------------------
  *  • Single-disk, non-spanned ZIP files created with the standard PKZIP spec.
  *  • Compression methods 0 (stored) and 8 (deflate).
- *  • No encrypted entries, no ZIP64.
+ *  • No encrypted entries, no ZIP64, no trailing bytes after the ZIP comment.
  *  • Data descriptors (general flag bit 3) supported via central directory.
  *
  * License: MIT / 0-BSD – do whatever you want; attribution appreciated.
@@ -78,6 +78,8 @@ typedef uint8_t  zip_uint8_t;
 /* an in-memory representation of a single directory entry */
 struct otezip_entry {
     char      *name;                /* zero-terminated filename              */
+    uint32_t   data_ofs;
+    uint32_t   end_ofs;
     uint32_t   local_hdr_ofs;       /* offset of corresponding LFH          */
     uint32_t   comp_size;
     uint32_t   uncomp_size;

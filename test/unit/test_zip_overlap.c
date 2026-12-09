@@ -135,8 +135,8 @@ int main(void) {
 	}
 	otezip_ignore_zipbomb = 1;
 	build_shared_header ();
-	if (!opens ()) {
-		fprintf (stderr, "FAIL: otezip_ignore_zipbomb does not allow overlapping entries\n");
+	if (opens ()) {
+		fprintf (stderr, "FAIL: otezip_ignore_zipbomb disabled structural validation\n");
 		failed = 1;
 	}
 	otezip_ignore_zipbomb = 0;
