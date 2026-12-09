@@ -1,0 +1,3 @@
+This is a subset of [Google Brotli v1.2.1](https://github.com/google/brotli/tree/db24a98aed38a16de78cc05ca15cdd8dc2a0d92d) under the MIT license. It includes the RFC 7932 decoder, its static dictionary, and the fast one-pass encoder. The command-line tool, higher-quality encoders, and experimental shared dictionary support are excluded from the build.
+
+OTEZIP builds these sources through `codec.inc.c`, which namespaces the symbols and disables inline assembly. Includes are local to this directory. The encoder imports its initial prefix codes from upstream `encode.c` and keeps only the Huffman writers it needs. Its entropy heuristic approximates log2 from the existing lookup table, so it needs no separate math library.
