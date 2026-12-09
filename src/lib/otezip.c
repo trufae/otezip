@@ -72,7 +72,7 @@ static int otezip_truncate_here(FILE *fp) {
 #include "zstd.inc.c"
 #endif
 #if OTEZIP_ENABLE_LZFSE
-#include "lzfse.inc.c"
+#include "lzfse-legacy.inc.c"
 #endif
 #if OTEZIP_ENABLE_LZMA
 #include "lzma.inc.c"
@@ -131,7 +131,7 @@ int otezip_method_from_string(const char *method_name) {
 #ifdef OTEZIP_ENABLE_BROTLI
 		{ "brotli", OTEZIP_METHOD_BROTLI },
 #endif
-#ifdef OTEZIP_ENABLE_LZFSE
+#if OTEZIP_ENABLE_LZFSE
 		{ "lzfse", OTEZIP_METHOD_LZFSE },
 #endif
 		{ NULL, -1 } /* sentinel */
@@ -167,6 +167,7 @@ static uint32_t otezip_rd32(const uint8_t *p) {
 	return (uint32_t) ((unsigned int)p[0] | ((unsigned int)p[1] << 8) |
 		((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24));
 }
+
 static void otezip_wr16(uint8_t *p, uint16_t v) {
 	p[0] = (uint8_t) (v & 0xFF);
 	p[1] = (uint8_t) ((v >> 8) & 0xFF);
@@ -177,6 +178,10 @@ static void otezip_wr32(uint8_t *p, uint32_t v) {
 	p[2] = (uint8_t) ((v >> 16) & 0xFF);
 	p[3] = (uint8_t) ((v >> 24) & 0xFF);
 }
+
+#if OTEZIP_ENABLE_LZFSE
+#include "lzfse.inc.c"
+#endif
 
 /* ----  internal helpers  ---- */
 
@@ -304,6 +309,27 @@ static int otezip_find_eocd(const otezip_input *input, size_t *cd_size, uint32_t
 #define OTEZIP_FLAG_DESCRIPTOR 0x0008u
 #define OTEZIP_UNSUPPORTED_FLAGS (0x0001u | 0x0020u | 0x0040u | 0x2000u)
 
+/* Method 99 also identifies AES. Reject its extra field even if the
+ * encryption flag is missing. */
+static int otezip_check_lzfse_extra(const otezip_input *input, uint64_t pos, size_t size) {
+	while (size) {
+		uint8_t h[4];
+		if (size < sizeof (h)) {
+			return OTEZIP_ERR_INCONS;
+		}
+		if (otezip_read_at (input, pos, h, sizeof (h)) != 0) {
+			return OTEZIP_ERR_READ;
+		}
+		size_t field = sizeof (h) + otezip_rd16 (h + 2);
+		if (otezip_rd16 (h) == 0x9901 || field > size) {
+			return OTEZIP_ERR_INCONS;
+		}
+		pos += field;
+		size -= field;
+	}
+	return 0;
+}
+
 static int otezip_matches_sizes(const uint8_t *fields, const struct otezip_entry *e) {
 	return otezip_rd32 (fields) == e->crc32 && otezip_rd32 (fields + 4) == e->comp_size &&
 		otezip_rd32 (fields + 8) == e->uncomp_size;
@@ -327,6 +353,12 @@ static int otezip_local_range(const otezip_input *input, uint32_t cd_ofs, uint16
 	uint64_t end = data + e->comp_size;
 	if (end > cd_ofs || (e->method == OTEZIP_METHOD_STORE && e->comp_size != e->uncomp_size)) {
 		return OTEZIP_ERR_INCONS;
+	}
+	if (e->method == OTEZIP_METHOD_APPLE_LZFSE) {
+		int ret = otezip_check_lzfse_extra (input, start + sizeof (h) + name_len, otezip_rd16 (h + 28));
+		if (ret != 0) {
+			return ret;
+		}
 	}
 
 	uint8_t name[256];
@@ -460,6 +492,12 @@ static int otezip_load_central(zip_t *za, uint32_t *cd_ofs_out) {
 		e->local_hdr_ofs = otezip_rd32 (h + 42);
 		e->external_attr = otezip_rd32 (h + 38);
 
+		if (e->method == OTEZIP_METHOD_APPLE_LZFSE) {
+			ret = otezip_check_lzfse_extra (za->input, pos + sizeof (h) + filename_len, otezip_rd16 (h + 30));
+			if (ret != 0) {
+				return ret;
+			}
+		}
 		if ((uint64_t)e->comp_size > OTEZIP_MAX_PAYLOAD || (uint64_t)e->uncomp_size > OTEZIP_MAX_PAYLOAD) {
 			return OTEZIP_ERR_INCONS;
 		}
@@ -521,7 +559,7 @@ static size_t otezip_zstd_bound(size_t n) {
 	return n + 1024; /* frame header plus block headers */
 }
 #endif
-#ifdef OTEZIP_ENABLE_LZFSE
+#if OTEZIP_ENABLE_LZFSE
 static int otezip_lzfse_init(z_stream *strm) {
 	return lzfseInit (strm, Z_DEFAULT_COMPRESSION);
 }
@@ -553,7 +591,9 @@ static const otezip_codec otezip_codecs[] = {
 #ifdef OTEZIP_ENABLE_ZSTD
 	{ OTEZIP_METHOD_ZSTD, zstdDecompressInit, zstdDecompress, zstdDecompressEnd, otezip_zstd_init, zstdCompress, zstdEnd, otezip_zstd_bound, 0 },
 #endif
-#ifdef OTEZIP_ENABLE_LZFSE
+#if OTEZIP_ENABLE_LZFSE
+	{ OTEZIP_METHOD_APPLE_LZFSE, otezip_lzfse_decode_init, otezip_lzfse_decode, otezip_lzfse_decode_end,
+		NULL, NULL, NULL, NULL, 1 },
 	{ OTEZIP_METHOD_LZFSE, lzfseDecompressInit, lzfseDecompress, lzfseDecompressEnd, otezip_lzfse_init, lzfseCompress, lzfseEnd, otezip_lzfse_bound, 0 },
 #endif
 #ifdef OTEZIP_ENABLE_LZMA
@@ -578,8 +618,11 @@ int otezip_method_is_supported(int method, int legacy) {
 	if (method == OTEZIP_METHOD_STORE) {
 		return 1;
 	}
-	return method >= 0 && method <= UINT16_MAX &&
-		(method == OTEZIP_METHOD_DEFLATE || legacy) && otezip_codec_find ((uint16_t)method) != NULL;
+	if (method < 0 || method > UINT16_MAX || (method != OTEZIP_METHOD_DEFLATE && !legacy)) {
+		return 0;
+	}
+	const otezip_codec *codec = otezip_codec_find ((uint16_t)method);
+	return codec && codec->enc;
 }
 
 /* Decompress exactly out_size bytes; returns 0 on success */
@@ -1218,7 +1261,8 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	otezip_input *input = za->input;
 	const otezip_codec *codec = otezip_codec_find (e->method);
 	int stored = e->method == OTEZIP_METHOD_STORE;
-	if ((!stored && (!codec || (!input->legacy_codecs && e->method != OTEZIP_METHOD_DEFLATE))) ||
+	int legacy = e->method != OTEZIP_METHOD_DEFLATE && e->method != OTEZIP_METHOD_APPLE_LZFSE;
+	if ((!stored && (!codec || (legacy && !input->legacy_codecs))) ||
 		!otezip_entry_within_limits (input, e)) {
 		return NULL;
 	}
@@ -1237,7 +1281,13 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	charge += streams? sizeof (otezip_stream): (uint64_t)e->comp_size + e->uncomp_size + 2 + 512 * 1024u;
 	if (streams && codec) {
 		/* Input chunk, window and decoder tables. */
-		charge += capacity + 65536;
+		charge += capacity;
+#if OTEZIP_ENABLE_LZFSE
+		charge += e->method == OTEZIP_METHOD_APPLE_LZFSE?
+			otezip_lzfse_buffer_charge (e->comp_size): 65536;
+#else
+		charge += 65536;
+#endif
 	}
 	if (charge > input->limits.max_buffered_bytes - input->buffer_used) {
 		return NULL;

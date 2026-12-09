@@ -32,9 +32,9 @@
 /* Brotli and LZ4 have no APPNOTE IDs; 97 is WavPack and 94 is MP3 there */
 #define OTEZIP_METHOD_BROTLI  97
 #define OTEZIP_METHOD_LZ4     94
-/* Not in the ZIP spec. Apple reportedly writes LZFSE as 99 (shared with
- * AE-x encryption), but our minimal codec emits raw blocks without the
- * "bvx" framing, so its output must not claim Apple's ID */
+/* Apple LZFSE shares method 99 with AE-x encryption. */
+#define OTEZIP_METHOD_APPLE_LZFSE 99
+/* Private legacy OTEZIP encoding. */
 #define OTEZIP_METHOD_LZFSE  100
 
 // Compression buffer sizing constants
