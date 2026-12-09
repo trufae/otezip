@@ -169,75 +169,46 @@ test_zip() {
 	return 0
 }
 
-# Test LZMA using an existing LZMA-compressed zip
-test_unzip_lzma() {
+test_codec_compatibility() {
 	init
-	echo "[***] Testing otezip decompression with LZMA"
-	# Create an LZMA-compressed zip file
-	$MZ -c test.zip hello.txt world.txt -z lzma
-	echo "Created zip file with LZMA method"
-	file test.zip
-	xxd -g 1 test.zip | head -20
-	# List the zip content
-	$MZ -l test.zip > files.txt
-	cat files.txt
-	grep hello.txt files.txt > /dev/null || error "hello.txt not found"
-	grep world.txt files.txt > /dev/null || error "world.txt not found"
+	echo "[***] Testing default ZIP methods and explicit legacy compatibility"
+	dd if=/dev/zero of=payload.bin bs=4096 count=2 2>/dev/null || error "cannot create payload"
+	if $MZ -c legacy.zip payload.bin -z lzma; then
+		error "legacy ZIP writing was enabled by default"
+	fi
+	$MZ -c legacy.zip payload.bin -z lzma --legacy-codecs || error "legacy ZIP creation failed"
+	python3 -c 'import zipfile; assert zipfile.ZipFile("legacy.zip").getinfo("payload.bin").compress_type == zipfile.ZIP_LZMA' ||
+		error "legacy test entry fell back to STORE"
 	mkdir data
 	cd data
-	$MZ -x ../test.zip > /dev/null
-	diff -u hello.txt ../hello.txt || error "uncompressed hello.txt fail"
-	diff -u world.txt ../world.txt || error "uncompressed world.txt fail"
+	if $MZ -x ../legacy.zip; then
+		error "legacy ZIP reading was enabled by default"
+	fi
+	$MZ -x ../legacy.zip --legacy-codecs || error "legacy ZIP extraction failed"
+	cmp -s payload.bin ../payload.bin || error "legacy ZIP payload mismatch"
 	cd ..
+	python3 -c 'import zipfile; f = zipfile.ZipFile("standard.zip", "w", zipfile.ZIP_LZMA); f.write("payload.bin"); f.close()' ||
+		error "could not create standard ZIP-LZMA archive"
+	if (cd data && $MZ -x ../standard.zip --legacy-codecs -f); then
+		error "standard ZIP-LZMA was accepted as an OTEZIP private format"
+	fi
 	fini
-	return 0
 }
-
-# Test LZMA with 7z
-test_lzma_7z() {
-	init
-	echo "[***] Testing otezip LZMA decompression with 7z created archive"
-	# Create an LZMA-compressed zip file with 7z
-	7z a -tzip -mm=LZMA test.zip hello.txt world.txt
-	echo "Created zip file with 7z LZMA method"
-	file test.zip
-	xxd -g 1 test.zip | head -20
-	# List the zip content
-	$MZ -l test.zip > files.txt
-	cat files.txt
-	grep hello.txt files.txt > /dev/null || error "hello.txt not found"
-	grep world.txt files.txt > /dev/null || error "world.txt not found"
-	mkdir data
-	cd data
-	$MZ -x ../test.zip > /dev/null
-	diff -u hello.txt ../hello.txt || error "uncompressed hello.txt fail"
-	diff -u world.txt ../world.txt || error "uncompressed world.txt fail"
-	cd ..
-	fini
-	return 0
-}
-
-# ---- #
 
 test_unzip "store" || exit 1
 test_unzip "deflate" || exit 1
-test_unzip_lzma || exit 1
-test_lzma_7z || exit 1
+test_codec_compatibility || exit 1
 
 MODE="store"; test_zip "store" || exit 1
 MODE="deflate"; test_zip "deflate" || exit 1
-MODE="lzma"; test_zip "lzma" || exit 1
-MODE="brotli"; test_zip "brotli" || exit 1
-MODE="zstd"; test_zip "zstd" || exit 1
-MODE="lzfse"; test_zip "lzfse" || exit 1
 
 # Additional corner-case tests
 
 test_empty_files() {
      init
-     echo "[***] Testing empty files with store/deflate/lzma/brotli/zstd/lzfse"
+     echo "[***] Testing empty files with store/deflate"
      : > empty.txt
-     for Z in store deflate lzma brotli zstd lzfse; do
+     for Z in store deflate; do
         rm -f test.zip
         $MZ -c test.zip empty.txt -z $Z || error "otezip failed for -z $Z"
         unzip -l test.zip > files.txt || error "unzip -l failed"
@@ -253,11 +224,11 @@ test_empty_files() {
 
 test_binary_file() {
      init
-     echo "[***] Testing binary file (0..255) with store/deflate/lzma/brotli/zstd/lzfse"
+     echo "[***] Testing binary file (0..255) with store/deflate"
     # create 256-byte binary with values 0..255
     i=0; : > bin.dat
     while [ $i -lt 256 ]; do printf "\\$(printf '%03o' $i)" >> bin.dat; i=$((i+1)); done
-     for Z in store deflate lzma brotli zstd lzfse; do
+     for Z in store deflate; do
         rm -f test.zip
         $MZ -c test.zip bin.dat -z $Z || error "otezip failed for -z $Z"
         unzip -l test.zip > files.txt || error "unzip -l failed"
@@ -274,12 +245,12 @@ test_large_random_and_fallback() {
     init
     echo "[***] Testing random data with LZMA (validate robust handling)"
     dd if=/dev/urandom of=rand.bin bs=1k count=4 2>/dev/null || error "cannot create random"
-    $MZ -c test.zip rand.bin -z lzma || error "otezip failed -z lzma"
+    $MZ -c test.zip rand.bin -z lzma --legacy-codecs || error "otezip failed -z lzma"
     # Validate archive and extraction
     unzip -l test.zip > files.txt || error "unzip -l failed"
     grep "rand.bin" files.txt >/dev/null || error "rand.bin missing"
     mkdir -p data && cd data
-    $MZ -x ../test.zip >/dev/null || error "mzip -x failed"
+    $MZ -x ../test.zip --legacy-codecs >/dev/null || error "mzip -x failed"
     cmp -s rand.bin ../rand.bin || error "random mismatch after extract"
     cd .. && rm -rf data
     fini
@@ -304,7 +275,7 @@ test_space_in_name() {
      init
      echo "[***] Testing filename with spaces"
      printf "spaced content\n" > "space name.txt"
-      for Z in store deflate lzma brotli zstd lzfse; do
+      for Z in store deflate; do
          rm -f test.zip
          $MZ -c test.zip "space name.txt" -z $Z || error "otezip failed for -z $Z"
          $MZ -l test.zip | grep "space name.txt" >/dev/null || error "missing spaced name (-z $Z)"
@@ -318,10 +289,10 @@ test_space_in_name() {
 
 test_large_file() {
      init
-     echo "[***] Testing large file (1MB) with store/deflate/lzma/brotli/zstd/lzfse"
+     echo "[***] Testing large file (1MB) with store/deflate"
      # Create a 1MB random file
      dd if=/dev/urandom of=large.bin bs=1k count=1024 2>/dev/null || error "cannot create large file"
-     for Z in store deflate lzma brotli zstd lzfse; do
+     for Z in store deflate; do
          rm -f test.zip
          $MZ -c test.zip large.bin -z $Z || error "otezip failed for -z $Z"
          unzip -l test.zip > files.txt || error "unzip -l failed"
@@ -497,6 +468,23 @@ test_append() {
 	echo "archive comment" | zip -qz info.zip || error "zip -z failed"
 	$MZ -a info.zip world.txt -z store || error "otezip -a on zip archive failed"
 	unzip -t info.zip || error "unzip rejects appended zip archive"
+	python3 - <<'PY' || error "could not create ZIP with a data descriptor"
+import io
+import zipfile
+
+class NonSeekable(io.BytesIO):
+    def seek(self, *args):
+        raise io.UnsupportedOperation()
+
+buffer = NonSeekable()
+with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.writestr("café.txt", b"existing entry\n")
+with open("descriptor.zip", "wb") as file:
+    file.write(buffer.getvalue())
+PY
+	$MZ -a descriptor.zip world.txt -z store || error "could not append to ZIP using a data descriptor"
+	$MZ -l descriptor.zip >/dev/null || error "append lost local entry flags"
+	unzip -t descriptor.zip || error "unzip rejects appended ZIP with a data descriptor"
 	for Z in test.zip info.zip; do
 		mkdir data && cd data
 		$MZ -x ../$Z || error "otezip -x $Z failed"

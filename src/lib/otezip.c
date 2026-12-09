@@ -61,10 +61,6 @@ static int otezip_truncate_here(FILE *fp) {
 #include <time.h>
 #endif
 
-#if OTEZIP_ENABLE_LZ4
-#include <r_util.h>
-#endif
-
 #include "crc32.inc.c"
 /* Include compression algorithms based on config */
 
@@ -103,7 +99,7 @@ static int otezip_truncate_here(FILE *fp) {
 
 /* Forward declarations of helper functions */
 static uint32_t otezip_write_local_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32);
-static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32, uint32_t local_header_offset, uint16_t file_time, uint16_t file_date, uint32_t external_attr);
+static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32, uint32_t local_header_offset, uint16_t file_time, uint16_t file_date, uint32_t external_attr, uint16_t flags);
 static int otezip_write_end_of_central_directory(FILE *fp, uint32_t num_entries, uint32_t central_dir_size, uint32_t central_dir_offset);
 static int otezip_finalize_archive(zip_t *za);
 
@@ -131,9 +127,6 @@ int otezip_method_from_string(const char *method_name) {
 #endif
 #ifdef OTEZIP_ENABLE_LZMA
 		{ "lzma", OTEZIP_METHOD_LZMA },
-#endif
-#ifdef OTEZIP_ENABLE_LZ4
-		{ "lz4", OTEZIP_METHOD_LZ4 },
 #endif
 #ifdef OTEZIP_ENABLE_BROTLI
 		{ "brotli", OTEZIP_METHOD_BROTLI },
@@ -201,6 +194,7 @@ typedef struct otezip_input {
 	uint64_t buffer_used;
 	int opened_entry;
 	int verify_crc;
+	int legacy_codecs;
 } otezip_input;
 
 static void otezip_input_init(otezip_input *input) {
@@ -580,6 +574,14 @@ static const otezip_codec *otezip_codec_find(uint16_t method) {
 	return NULL;
 }
 
+int otezip_method_is_supported(int method, int legacy) {
+	if (method == OTEZIP_METHOD_STORE) {
+		return 1;
+	}
+	return method >= 0 && method <= UINT16_MAX &&
+		(method == OTEZIP_METHOD_DEFLATE || legacy) && otezip_codec_find ((uint16_t)method) != NULL;
+}
+
 /* Decompress exactly out_size bytes; returns 0 on success */
 static int otezip_decompress(const otezip_codec *c, const uint8_t *in, uint32_t in_size, uint8_t *out, uint32_t out_size) {
 	z_stream strm = { 0 };
@@ -599,6 +601,9 @@ static int otezip_decompress(const otezip_codec *c, const uint8_t *in, uint32_t 
  * the encoder failed or did not make the data smaller (caller stores it). */
 static uint32_t otezip_compress_with(const otezip_codec *c, const uint8_t *in, size_t in_size, uint8_t **out) {
 	size_t cap = c->enc_bound (in_size);
+	if (cap > UINT_MAX || cap < in_size) {
+		return 0;
+	}
 	uint8_t *buf = (uint8_t *)malloc (cap);
 	if (!buf) {
 		return 0;
@@ -676,37 +681,17 @@ static int otezip_check_crc(int verify, uint32_t expected_crc, uint32_t computed
 
 /* load entire (uncompressed) file into memory and hand ownership to caller;
  * used for methods whose decoders cannot stream their output */
-static int otezip_extract_entry(zip_t *za, struct otezip_entry *e, uint8_t **out_buf, uint32_t *out_sz) {
-	uint8_t *cbuf = NULL;
+static int otezip_extract_entry(zip_t *za, const struct otezip_entry *e,
+		const otezip_codec *codec, uint8_t **out_buf, uint32_t *out_sz) {
+	uint8_t *cbuf;
 	if (otezip_read_compressed (za, e, &cbuf) != 0) {
 		return -1;
 	}
-	uint8_t *ubuf = NULL;
-	if (e->method == OTEZIP_METHOD_STORE) {
-		ubuf = cbuf;
-		cbuf = NULL;
-	}
-#ifdef OTEZIP_ENABLE_LZ4
-	else if (e->method == OTEZIP_METHOD_LZ4) { /* lz4 - using radare2's implementation */
-		size_t output_size = 0;
-		ubuf = r_lz4_decompress (cbuf, e->comp_size, &output_size);
-		if (!ubuf || output_size != e->uncomp_size) {
-			free (cbuf);
-			free (ubuf);
-			return -1;
-		}
-	}
-#endif
-	else {
-		const otezip_codec *c = otezip_codec_find (e->method);
-		if (c) {
-			ubuf = (uint8_t *)malloc (e->uncomp_size? e->uncomp_size: 1);
-		}
-		if (!ubuf || otezip_decompress (c, cbuf, e->comp_size, ubuf, e->uncomp_size) != 0) {
-			free (ubuf);
-			free (cbuf);
-			return -1; /* unsupported method or corrupt data */
-		}
+	uint8_t *ubuf = (uint8_t *)malloc (e->uncomp_size? e->uncomp_size: 1u);
+	if (!ubuf || otezip_decompress (codec, cbuf, e->comp_size, ubuf, e->uncomp_size) != 0) {
+		free (ubuf);
+		free (cbuf);
+		return -1;
 	}
 	free (cbuf);
 	if (otezip_check_crc (za->input->verify_crc, e->crc32, otezip_crc32 (0, ubuf, e->uncomp_size)) != 0) {
@@ -725,6 +710,22 @@ static int otezip_is_valid(const zip_t *za) {
 }
 
 /* --------------  public API implementation  --------------- */
+
+int otezip_set_legacy_codecs(zip_t *za, int enabled) {
+	if (!otezip_is_valid (za)) {
+		return -1;
+	}
+	za->input->legacy_codecs = enabled != 0;
+	return 0;
+}
+
+int otezip_set_default_method(zip_t *za, int method) {
+	if (!otezip_is_valid (za) || za->mode != 1 || !otezip_method_is_supported (method, za->input->legacy_codecs)) {
+		return -1;
+	}
+	za->default_method = (uint16_t)method;
+	return 0;
+}
 
 int otezip_set_verify_crc(zip_t *za, int verify) {
 	if (!otezip_is_valid (za)) {
@@ -864,42 +865,15 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 	return za;
 }
 
-#ifdef OTEZIP_ENABLE_LZ4
-/* LZ4 via radare2; same contract as otezip_compress_with */
-static uint32_t otezip_compress_lz4(const uint8_t *in, size_t in_size, uint8_t **out) {
-	uint8_t *buf = (uint8_t *)malloc (in_size * 2); /* Worst case scenario */
-	if (!buf) {
-		return 0;
-	}
-	int size = r_lz4_compress (buf, in, in_size, 9); /* Use max compression level */
-	if (size <= 0 || (size_t)size >= in_size) {
-		free (buf);
-		return 0;
-	}
-	*out = buf;
-	return (uint32_t)size;
-}
-#endif
-
-/* Compress in_buf with *method. Falls back to STORE (updating *method) for
- * empty input or when compression fails or does not make the data smaller. */
 static int otezip_compress_data(const uint8_t *in_buf, size_t in_size, uint8_t **out_buf, uint32_t *out_size, uint16_t *method) {
 	*out_buf = NULL;
 	*out_size = 0;
 	if (in_size > 0 && *method != OTEZIP_METHOD_STORE) {
-		uint32_t size = 0;
-#ifdef OTEZIP_ENABLE_LZ4
-		if (*method == OTEZIP_METHOD_LZ4) {
-			size = otezip_compress_lz4 (in_buf, in_size, out_buf);
-		} else
-#endif
-		{
-			const otezip_codec *c = otezip_codec_find (*method);
-			if (!c) {
-				return -1; /* unsupported method */
-			}
-			size = otezip_compress_with (c, in_buf, in_size, out_buf);
+		const otezip_codec *codec = otezip_codec_find (*method);
+		if (!codec) {
+			return -1;
 		}
+		uint32_t size = otezip_compress_with (codec, in_buf, in_size, out_buf);
 		if (size) {
 			*out_size = size;
 			return 0;
@@ -932,6 +906,7 @@ static int otezip_write_entry(zip_t *za, struct otezip_entry *e, const uint8_t *
 	e->local_hdr_ofs = (uint32_t)za->write_offset;
 	e->data_ofs = (uint32_t)(end - e->comp_size);
 	e->end_ofs = (uint32_t)end;
+	e->flags = 0;
 	za->write_offset = end;
 	if (end > za->input->size) {
 		za->input->size = end;
@@ -941,7 +916,9 @@ static int otezip_write_entry(zip_t *za, struct otezip_entry *e, const uint8_t *
 
 zip_int64_t zip_file_add(zip_t *za, const char *name, zip_source_t *src, zip_flags_t flags) {
 	(void)flags;
-	if (!za || !name || !src || za->mode != 1 || za->n_entries >= UINT16_MAX) {
+	if (!otezip_is_valid (za) || !name || !*name || !src || (!src->buf && src->len) ||
+		za->mode != 1 || za->n_entries >= UINT16_MAX ||
+		!otezip_method_is_supported (za->default_method, za->input->legacy_codecs)) {
 		return -1;
 	}
 	/* Allocate a new entry */
@@ -1030,58 +1007,50 @@ zip_int64_t zip_file_add(zip_t *za, const char *name, zip_source_t *src, zip_fla
 	return (zip_int64_t)index;
 }
 
-/* Set file compression method */
 int zip_set_file_compression(zip_t *za, zip_uint64_t index, zip_int32_t comp, zip_uint32_t comp_flags) {
 	(void)comp_flags;
-
-	if (!otezip_is_valid (za) || index >= za->n_entries || za->mode != 1) {
+	if (!otezip_is_valid (za) || index >= za->n_entries || za->mode != 1 ||
+		!otezip_method_is_supported (comp, za->input->legacy_codecs)) {
 		return -1;
 	}
-
-	/* Check if the requested compression method is supported */
-#ifdef OTEZIP_ENABLE_STORE
-	if (comp == OTEZIP_METHOD_STORE) {
-		/* Store is always supported */
+	struct otezip_entry updated = za->entries[index];
+	if (updated.method == comp) {
+		return 0;
 	}
-#endif
-#ifdef OTEZIP_ENABLE_DEFLATE
-	else if (comp == OTEZIP_METHOD_DEFLATE) {
-		/* Deflate is supported */
-	}
-#endif
-#ifdef OTEZIP_ENABLE_ZSTD
-	else if (comp == OTEZIP_METHOD_ZSTD) {
-		/* Zstd is supported */
-	}
-#endif
-#ifdef OTEZIP_ENABLE_LZFSE
-	else if (comp == OTEZIP_METHOD_LZFSE) {
-		/* LZFSE is supported */
-	}
-#endif
-#ifdef OTEZIP_ENABLE_LZ4
-	else if (comp == OTEZIP_METHOD_LZ4) {
-		/* LZ4 is supported */
-	}
-#endif
-#ifdef OTEZIP_ENABLE_LZMA
-	else if (comp == OTEZIP_METHOD_LZMA) {
-		/* LZMA is supported */
-	}
-#endif
-#ifdef OTEZIP_ENABLE_BROTLI
-	else if (comp == OTEZIP_METHOD_BROTLI) {
-		/* Brotli is supported */
-	}
-#endif
-	else {
-		/* Unsupported compression method */
+	zip_file_t *zf = zip_fopen_index (za, index, 0);
+	if (!zf) {
 		return -1;
 	}
-
-	/* Set the method for next files that will be added */
-	za->entries[index].method = (uint16_t)comp;
-	return 0;
+	size_t size = updated.uncomp_size;
+	uint8_t *data = NULL;
+	if ((uint64_t)size < za->input->limits.max_buffered_bytes - za->input->buffer_used) {
+		data = (uint8_t *)malloc (size? size: 1u);
+	}
+	size_t read = 0;
+	while (data && read < size) {
+		zip_int64_t got = zip_fread (zf, data + read, size - read);
+		if (got <= 0) {
+			break;
+		}
+		read += (size_t)got;
+	}
+	zip_fclose (zf);
+	if (!data || read != size) {
+		free (data);
+		return -1;
+	}
+	updated.method = (uint16_t)comp;
+	uint8_t *out = NULL;
+	int ret = otezip_compress_data (data, size, &out, &updated.comp_size, &updated.method);
+	free (data);
+	if (ret == 0) {
+		ret = otezip_write_entry (za, &updated, out);
+		free (out);
+		if (ret == 0) {
+			za->entries[index] = updated;
+		}
+	}
+	return ret;
 }
 
 /* Finalize ZIP file before closing - write central directory */
@@ -1099,7 +1068,7 @@ static int otezip_finalize_archive(zip_t *za) {
 	uint64_t cd_size_acc = 0;
 	for (zip_uint64_t i = 0; i < za->n_entries; i++) {
 		struct otezip_entry *e = &za->entries[i];
-		uint32_t written = otezip_write_central_header (za->fp, e->name, e->method, e->comp_size, e->uncomp_size, e->crc32, e->local_hdr_ofs, e->file_time, e->file_date, e->external_attr);
+		uint32_t written = otezip_write_central_header (za->fp, e->name, e->method, e->comp_size, e->uncomp_size, e->crc32, e->local_hdr_ofs, e->file_time, e->file_date, e->external_attr, e->flags);
 		if (!written) {
 			return -1;
 		}
@@ -1249,12 +1218,23 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	otezip_input *input = za->input;
 	const otezip_codec *codec = otezip_codec_find (e->method);
 	int stored = e->method == OTEZIP_METHOD_STORE;
-	if ((!stored && !codec) || !otezip_entry_within_limits (input, e)) {
+	if ((!stored && (!codec || (!input->legacy_codecs && e->method != OTEZIP_METHOD_DEFLATE))) ||
+		!otezip_entry_within_limits (input, e)) {
 		return NULL;
+	}
+	if (e->method == OTEZIP_METHOD_LZMA) {
+		static const uint8_t legacy_properties[] = { 0x5d, 0, 0, 0, 1 };
+		uint8_t properties[sizeof (legacy_properties)];
+		if (e->comp_size < sizeof (properties) ||
+			otezip_read_payload (input, e->data_ofs, properties, sizeof (properties)) != 0 ||
+			memcmp (properties, legacy_properties, sizeof (properties)) != 0) {
+			return NULL;
+		}
 	}
 	int streams = stored || codec->streams;
 	uint64_t capacity = e->comp_size < OTEZIP_INPUT_CHUNK? e->comp_size: OTEZIP_INPUT_CHUNK;
-	uint64_t charge = streams? sizeof (otezip_stream): (uint64_t)e->comp_size + e->uncomp_size + 2;
+	uint64_t charge = sizeof (zip_file_t);
+	charge += streams? sizeof (otezip_stream): (uint64_t)e->comp_size + e->uncomp_size + 2 + 512 * 1024u;
 	if (streams && codec) {
 		/* Input chunk, window and decoder tables. */
 		charge += capacity + 65536;
@@ -1269,11 +1249,11 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	zf->size = e->uncomp_size;
 	if (!streams) {
 		/* Decoder cannot stream: decompress the whole entry now */
-		if (otezip_extract_entry (za, e, &zf->data, &zf->size) != 0) {
+		if (otezip_extract_entry (za, e, codec, &zf->data, &zf->size) != 0) {
 			free (zf);
 			return NULL;
 		}
-		zf->buffer_charge = e->uncomp_size + 1u;
+		zf->buffer_charge = (uint64_t)e->uncomp_size + 1u + sizeof (zip_file_t);
 		zf->budget = input;
 		input->refs++;
 		input->buffer_used += zf->buffer_charge;
@@ -1532,7 +1512,7 @@ static uint32_t otezip_write_local_header(FILE *fp, const char *name, uint32_t c
 }
 
 /* Helper function to write central directory header */
-static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32, uint32_t local_header_offset, uint16_t file_time, uint16_t file_date, uint32_t external_attr) {
+static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32, uint32_t local_header_offset, uint16_t file_time, uint16_t file_date, uint32_t external_attr, uint16_t flags) {
 	size_t filename_len_sz = strlen (name);
 	if (filename_len_sz > OTEZIP_MAX_FIELD_LEN) {
 		filename_len_sz = OTEZIP_MAX_FIELD_LEN;
@@ -1550,7 +1530,7 @@ static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t
 	otezip_wr16 (header + 6, 20);
 
 	/* General purpose bit flag */
-	otezip_wr16 (header + 8, 0);
+	otezip_wr16 (header + 8, flags);
 
 	/* Compression method */
 	otezip_wr16 (header + 10, comp_method);
@@ -1665,10 +1645,11 @@ static int otezip_replace_entry_data(zip_t *za, zip_uint64_t index, zip_source_t
 	if (za->mode != 1) {
 		return -1;
 	}
-	if (src->len > OTEZIP_MAX_PAYLOAD) {
+	struct otezip_entry updated = za->entries[index];
+	if (src->len > OTEZIP_MAX_PAYLOAD || (!src->buf && src->len) ||
+		!otezip_method_is_supported (updated.method, za->input->legacy_codecs)) {
 		return -1;
 	}
-	struct otezip_entry updated = za->entries[index];
 	updated.uncomp_size = (uint32_t)src->len;
 	updated.crc32 = otezip_crc32 (0, src->buf, src->len);
 	uint8_t *comp_buf = NULL;

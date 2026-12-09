@@ -1,101 +1,60 @@
-# An OTEr ZIP library (libzip compatible)
+# OTEZIP
 
-[![CI](https://github.com/trufae/otezip/actions/workflows/ci.yml/badge.svg)](https://github.com/trufae/otezip/actions/workflows/ci.yml)
+A small ZIP library and command-line tool in C. The standard ZIP reader supports STORE and DEFLATE, verifies CRC-32 by default, and reads entry data in bounded chunks.
 
-A minimalistic ZIP implementation in plain C with support for multiple compression algorithms.
+## Build and test
 
-## Features
-
-- Small, portable library with zero dependencies
-- Full ZIP read/write support
-- Multiple compression algorithms (DEFLATE, ZSTD, LZMA, Brotli, LZFSE)
-- Simple API compatible with libzip subset
-- Suitable for embedded systems
-
-## Building
-
-```bash
-# Build default binary
+```sh
 make
-
-# Build with all compression algorithms
-make all-compression
-
-# Install
-make install
-
-# Run tests
 make -C test
+make install
 ```
 
-## Usage
+The integration tests use standard command-line archive tools and Python 3.
 
-### Library API
+## Command line
 
-```c
-#include "otezip/zip.h"
-
-// Open ZIP file
-zip_t *za = zip_open("archive.zip", ZIP_RDONLY, &err);
-
-// Read files
-zip_uint64_t num_files = zip_get_num_files(za);
-for (zip_uint64_t i = 0; i < num_files; ++i) {
-    zip_file_t *zf = zip_fopen_index(za, i, 0);
-    // Process zf->data and zf->size
-    zip_fclose(zf);
-}
-
-// Create ZIP file
-zip_t *za_write = zip_open("new.zip", ZIP_CREATE, &err);
-zip_source_t *src = zip_source_buffer(za_write, buffer, size, 1);
-zip_file_add(za_write, "file.txt", src, 0);
-zip_set_file_compression(za_write, index, OTEZIP_METHOD_ZSTD, 0);
-zip_close(za_write);
-```
-
-### Command Line Tool
-
-```bash
-# List contents
+```sh
 ./otezip -l archive.zip
-
-# Extract files
 ./otezip -x archive.zip
-
-# Create archive
-./otezip -c archive.zip file1 file2
-
-# Add files
-./otezip -a archive.zip file3
+./otezip -c archive.zip file1 file2 -z deflate
+./otezip -a archive.zip file3 -z store
 ```
 
-## Configuration
+Extraction skips existing destinations unless `-f` is set. Both modes publish files after reading and verifying their contents. `--no-verify-crc` permits checksum mismatches and prints a warning. `--ignore-zipbomb` relaxes output and expansion budgets for trusted input.
 
-Edit `config.h` to enable/disable compression algorithms:
+## Library
 
 ```c
-#define OTEZIP_ENABLE_DEFLATE 1
-#define OTEZIP_ENABLE_ZSTD    1
-#define OTEZIP_ENABLE_LZMA    1
-#define OTEZIP_ENABLE_BROTLI  1
-#define OTEZIP_ENABLE_LZFSE   1
+#include <otezip/zip.h>
+
+/* Open a read-only archive and stream entry zero. */
+int error;
+zip_t *archive = zip_open("archive.zip", ZIP_RDONLY, &error);
+if (archive) {
+    zip_file_t *entry = zip_fopen_index(archive, 0, 0);
+    if (entry) {
+        unsigned char buffer[65536];
+        zip_int64_t count;
+        while ((count = zip_fread(entry, buffer, sizeof(buffer))) > 0) {
+            /* Consume count bytes. */
+        }
+        /* A negative count reports an I/O, decoding, or verification error. */
+        zip_fclose(entry);
+    }
+    zip_close(archive);
+}
 ```
 
-## Supported Compression Algorithms
+Treat an entry as verified after its final successful read. Set extraction limits with `otezip_set_limits` before opening the first entry. Use `zip_open_from_source` for direct, read-only access to memory buffers. A successful open takes ownership of the source.
 
-- **DEFLATE** (ID: 8): Standard ZIP compression
-- **ZSTD** (ID: 93): Fast, high compression
-- **LZMA** (ID: 14): High compression ratio
-- **Brotli** (ID: 97): Better than DEFLATE for static content
-- **LZFSE** (ID: 100): Apple's mobile-optimized algorithm
-- **STORE** (ID: 0): No compression
+To select the compression method for new entries, call `otezip_set_default_method` before adding them. If the requested encoding does not reduce the entry size, the writer can fall back to STORE.
 
-## Limitations
+## Format support
 
-- No encryption or ZIP64 support
-- Limited multi-file extraction
-- Non-standard methods may not work with all ZIP tools
+The default configuration reads and writes single-disk ZIP32 archives using STORE (method 0) and DEFLATE (method 8). It supports data descriptors. Encrypted entries, ZIP64 records, and data following the ZIP comment are unsupported.
+
+Some older OTEZIP releases used private encodings under the names `zstd`, `lzma`, `brotli`, and `lzfse`. For archives from those releases, enable `--legacy-codecs` on the CLI or call `otezip_set_legacy_codecs` before opening entries. These private encodings do not provide standard ZIP-LZMA or ZIP-Zstandard compatibility.
 
 ## License
 
