@@ -12,6 +12,11 @@ make install
 
 The integration tests use standard command-line archive tools and Python 3.
 
+Run `python3 test/bench_read.py` on macOS or Linux to measure ZIP read throughput
+with checksum verification, including a 10,000-entry archive, raw I/O, and
+standalone CRC-32. Use `--baseline PATH` to compare another checkout and
+`--libzip` to include a libzip installation found by `pkg-config`.
+
 ## Command line
 
 ```sh
