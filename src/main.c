@@ -98,6 +98,9 @@ static void usage(void) {
 #ifdef OTEZIP_ENABLE_DEFLATE
 	puts ("      deflate   Use deflate compression");
 #endif
+#if OTEZIP_ENABLE_BROTLI
+	puts ("      brotli    Use Brotli compression (OTEZIP-specific ZIP method)");
+#endif
 	puts ("  --legacy-codecs Use private codecs from older OTEZIP releases (zstd, lzma, brotli, lzfse)");
 	puts ("  -P<policy>, --policy=<policy>  Extraction policy for suspicious entries\n"
 	"      reject (default)  - reject entries with absolute paths, empty names, '..' that escape, or symlink parents\n"

@@ -515,6 +515,7 @@ test_large_random_and_fallback || exit 1
 test_duplicate_names_listing || exit 1
 test_space_in_name || exit 1
 test_large_file || exit 1
+sh ./test_otezip_brotli.sh "$MZ" || exit 1
 
 # Memory leak tests with Valgrind
 check_valgrind() {

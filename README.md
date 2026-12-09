@@ -59,10 +59,15 @@ To select the compression method for new entries, call `otezip_set_default_metho
 
 The default configuration reads and writes single-disk ZIP32 archives using STORE (method 0) and DEFLATE (method 8). It also extracts Apple LZFSE entries (method 99), including LZVN and both versions of LZFSE blocks. The reader supports data descriptors. Encrypted entries, ZIP64 records, and data following the ZIP comment are unsupported.
 
+Use `-z brotli` to write RFC 7932 Brotli streams with the fast one-pass encoder. OTEZIP assigns those streams private ZIP method `0x5242` and reads them by default. Other ZIP tools may lack support for this method. The Brotli codec is built in and requires no additional linked library.
+
 Some older OTEZIP releases used private encodings under the names `zstd`, `lzma`, `brotli`, and `lzfse`. For archives from those releases, enable `--legacy-codecs` on the CLI or call `otezip_set_legacy_codecs` before opening entries. These private encodings do not provide standard ZIP-LZMA or ZIP-Zstandard compatibility.
+Old `BROT` entries use method 97 and remain readable with this option. Library callers can select RFC 7932 Brotli with `OTEZIP_METHOD_BROTLI` and identify old entries with `OTEZIP_METHOD_LEGACY_BROTLI`.
 
 ## License
 
 MIT / 0-BSD
 
 The in-tree Apple LZFSE decoder is distributed under its [BSD 3-Clause license](src/lib/lzfse/LICENSE).
+
+The in-tree Google Brotli subset is distributed under its [MIT license](src/lib/brotli/LICENSE).

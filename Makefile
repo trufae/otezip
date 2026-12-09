@@ -9,7 +9,7 @@ RANLIB?=ranlib
 
 OTEZIP_OBJS=src/lib/otezip.o
 OTEZIP_HEADERS=$(wildcard src/include/otezip/*.h)
-OTEZIP_CODECS=$(wildcard src/lib/*.inc.c)
+OTEZIP_CODECS=$(wildcard src/lib/*.inc.c src/lib/brotli/*.inc.c src/lib/brotli/*/*.[ch] src/lib/brotli/include/brotli/*.h)
 
 all: otezip libotezip.$(EXT_AR)
 
@@ -59,6 +59,6 @@ src/lib/otezip.o: src/lib/otezip.c $(OTEZIP_HEADERS) $(OTEZIP_CODECS)
 	$(CC) $(CFLAGS) -fPIC -I src/include -c src/lib/otezip.c -o $@
 
 fmt indent:
-	find . -name "*.c" -exec clang-format-radare2 -i {} \;
+	find . -path ./src/lib/brotli -prune -o -name "*.c" -exec clang-format-radare2 -i {} \;
 
 .PHONY: all mall clean install uninstall test test2 asan fmt-indent
