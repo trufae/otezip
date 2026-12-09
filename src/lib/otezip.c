@@ -687,14 +687,14 @@ static int otezip_read_compressed(zip_t *za, const struct otezip_entry *e, uint8
 
 /* Compare a computed CRC with the entry's: fatal with otezip_verify_crc,
  * otherwise a warning. Returns 0 if the data is accepted. */
-static int otezip_check_crc(const struct otezip_entry *e, uint32_t computed_crc) {
-	if (computed_crc == e->crc32) {
+static int otezip_check_crc(uint32_t expected_crc, uint32_t computed_crc) {
+	if (computed_crc == expected_crc) {
 		return 0;
 	}
 	if (otezip_verify_crc) {
 		return -1;
 	}
-	fprintf (stderr, "Warning: CRC mismatch for '%s' (expected 0x%08x, got 0x%08x)\n", e->name? e->name: "<unknown>", e->crc32, computed_crc);
+	fprintf (stderr, "Warning: CRC mismatch (expected 0x%08x, got 0x%08x)\n", expected_crc, computed_crc);
 	return 0;
 }
 
@@ -733,7 +733,7 @@ static int otezip_extract_entry(zip_t *za, struct otezip_entry *e, uint8_t **out
 		}
 	}
 	free (cbuf);
-	if (otezip_check_crc (e, otezip_crc32 (0, ubuf, e->uncomp_size)) != 0) {
+	if (otezip_check_crc (e->crc32, otezip_crc32 (0, ubuf, e->uncomp_size)) != 0) {
 		free (ubuf);
 		return -1;
 	}
@@ -1155,11 +1155,11 @@ zip_int64_t zip_name_locate(zip_t *za, const char *fname, zip_flags_t flags) {
 /* Streaming state of an open entry: the compressed data stays in memory
  * (bounded by the archive size) and is decoded on demand by zip_fread. */
 typedef struct {
-	const struct otezip_entry *e;
 	const otezip_codec *codec; /* NULL for STORE */
 	uint8_t *cbuf;
 	z_stream strm;
 	uint32_t crc;
+	uint32_t expected_crc;
 	int ended; /* decoder reported the end of the stream */
 	int failed;
 } otezip_stream;
@@ -1184,7 +1184,7 @@ static int otezip_stream_finish(otezip_stream *st) {
 			return -1; /* more data than declared, or a corrupt stream */
 		}
 	}
-	return otezip_check_crc (st->e, st->crc);
+	return otezip_check_crc (st->expected_crc, st->crc);
 }
 
 zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
@@ -1213,7 +1213,7 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 		free (zf);
 		return NULL;
 	}
-	st->e = e;
+	st->expected_crc = e->crc32;
 	if (e->method != OTEZIP_METHOD_STORE) {
 		st->strm.next_in = st->cbuf;
 		st->strm.avail_in = e->comp_size;
