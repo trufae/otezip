@@ -91,6 +91,7 @@ struct otezip_entry {
 /* Use libzip-compatible struct names for full compatibility */
 struct zip {
     FILE               *fp;
+    struct otezip_input *input;
     struct otezip_entry  *entries;
     zip_uint64_t        n_entries;
     int                 mode;       /* 0=read-only, 1=write */
@@ -194,6 +195,7 @@ extern "C" {
 #endif
 
 zip_t *        zip_open          (const char *path, int flags, int *errorp);
+/* Open a read-only buffer. On success the archive owns src. */
 zip_t *        zip_open_from_source(zip_source_t *src, int flags, zip_error_t *error);
 int            zip_close         (zip_t *za);
 

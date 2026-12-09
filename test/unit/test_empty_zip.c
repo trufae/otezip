@@ -6,8 +6,7 @@
 
 #include "../../src/include/otezip/zip.h"
 
-static int write_empty_zip(const char *path) {
-	static const uint8_t empty_zip[] = {
+static const uint8_t empty_zip[] = {
 		0x50, 0x4b, 0x05, 0x06,
 		0x00, 0x00,
 		0x00, 0x00,
@@ -16,7 +15,9 @@ static int write_empty_zip(const char *path) {
 		0x00, 0x00, 0x00, 0x00,
 		0x00, 0x00, 0x00, 0x00,
 		0x00, 0x00
-	};
+};
+
+static int write_empty_zip(const char *path) {
 	FILE *fp = fopen (path, "wb");
 	if (!fp) {
 		perror ("fopen");
@@ -72,6 +73,18 @@ int main(void) {
 
 	if (unlink (path) != 0) {
 		perror ("unlink");
+		return 1;
+	}
+
+	zip_error_t error;
+	zip_source_t *src = zip_source_buffer_create (empty_zip, sizeof (empty_zip), 0, &error);
+	za = zip_open_from_source (src, ZIP_RDONLY, &error);
+	if (!za) {
+		zip_source_free (src);
+		fprintf (stderr, "zip_open_from_source failed for empty archive: err=%d\n", error.zip_err);
+		return 1;
+	}
+	if (zip_get_num_files (za) != 0 || zip_close (za) != 0) {
 		return 1;
 	}
 
