@@ -11,9 +11,8 @@
  *   deflateEnd
  *
  * It supports:
- * - Raw inflate/deflate (RFC 1951) with no wrappers
- * - Bare minimum functionality to support ZIP file reading/writing
- * - No checksums, dictionaries, or other advanced features
+ * - Raw DEFLATE (RFC 1951) for ZIP read and write
+ * - Decoding gzip and zlib wrappers with checksum validation
  *
  * Usage:
  *   #define MDEFLATE_IMPLEMENTATION in one source file before including
@@ -43,6 +42,8 @@ static inline unsigned long compressBound(unsigned long sourceLen) {
 
 /* ------------- Implementation ------------- */
 #ifdef MDEFLATE_IMPLEMENTATION
+
+#include "crc32.inc.c"
 
 /* Huffman code table */
 typedef struct {
