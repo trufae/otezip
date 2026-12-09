@@ -700,12 +700,8 @@ static int do_copy_from_window(z_stream *strm, inflate_state *state, int length,
 
 /* The window contains output up to batch_start. Seed the match from the
  * window, the bytes emitted in this batch, or both. */
-static int copy_earlier_match(const inflate_state *state, const uint8_t *batch_start,
-		uint8_t *out, unsigned batch_used, unsigned distance, unsigned length) {
-	unsigned back = distance - batch_used;
-	if (back > state->window_have) {
-		return -1;
-	}
+static void copy_earlier_match(const inflate_state *state, const uint8_t *batch_start,
+		uint8_t *out, unsigned back, unsigned distance, unsigned length) {
 	unsigned seed = distance < length? distance: length;
 	unsigned from_window = back < seed? back: seed;
 	copy_history (state, out, back, from_window);
@@ -713,7 +709,6 @@ static int copy_earlier_match(const inflate_state *state, const uint8_t *batch_s
 		memcpy (out + from_window, batch_start, seed - from_window);
 	}
 	repeat_match (out, seed, length);
-	return 0;
 }
 
 /* A pair of root codes and their extra bits fit in 36 bits. Process only complete
@@ -723,6 +718,10 @@ static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_cap
 	unsigned input_left = strm->avail_in;
 	uint8_t *out = strm->next_out;
 	unsigned output_left = strm->avail_out;
+	unsigned batch_capacity = output_left;
+	unsigned window_size = state->window_size;
+	unsigned window_pos = state->window_pos;
+	unsigned window_have = state->window_have;
 	uint64_t hold = state->bit_buffer;
 	unsigned bits = state->bits_in_buffer;
 	while (output_left >= INFLATE_MAX_MATCH) {
@@ -771,18 +770,30 @@ static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_cap
 			unsigned distance = base + ((hold >> used) & ((1u << extra) - 1));
 			used += extra;
 
-			if (distance > call_capacity - output_left || distance > state->window_size) {
-				if (distance > state->window_size || copy_earlier_match (state, strm->next_out,
-					out, strm->avail_out - output_left, distance, length) != 0) {
+			if (distance > window_size) {
+				break;
+			}
+			if (distance <= call_capacity - output_left) {
+				const uint8_t *source = out - distance;
+				if (distance >= length) {
+					memcpy (out, source, length);
+				} else if (distance == 1) {
+					memset (out, *source, length);
+				} else {
+					memcpy (out, source, distance);
+					repeat_match (out, distance, length);
+				}
+			} else {
+				unsigned back = distance - (batch_capacity - output_left);
+				if (back > window_have) {
 					break;
 				}
-			} else if (distance >= length) {
-				memcpy (out, out - distance, length);
-			} else if (distance == 1) {
-				memset (out, out[-1], length);
-			} else {
-				memcpy (out, out - distance, distance);
-				repeat_match (out, distance, length);
+				unsigned pos = (window_pos - back) & (window_size - 1);
+				if (length <= back && length <= window_size - pos) {
+					memcpy (out, state->window + pos, length);
+				} else {
+					copy_earlier_match (state, strm->next_out, out, back, distance, length);
+				}
 			}
 			out += length;
 			output_left -= length;
