@@ -1,86 +1,48 @@
-#!/bin/bash
-# test_otezip_brotli.sh - Test Brotli compression/decompression in otezip
-#
-# This script tests the Brotli compression and decompression functionality
-# in otezip by:
-# 1. Creating test files
-# 2. Adding them to a ZIP with Brotli compression
-# 3. Extracting the files from the ZIP
-# 4. Comparing the extracted files to the originals
-#
-# License: MIT
+#!/bin/sh
+set -eu
 
-set -e  # Exit on error
-
-# Colors for output
-GREEN='\033[0;32m'
-RED='\033[0;31m'
-NC='\033[0m' # No Color
-
-# Create test directory
-TEST_DIR="$(pwd)/test_brotli_tmp"
-mkdir -p "$TEST_DIR"
-cd "$TEST_DIR"
-
-echo "=== Testing otezip with Brotli compression ==="
-echo
-
-# Create test files
-echo "Creating test files..."
-echo "Hello, world!" > test1.txt
-echo "The quick brown fox jumps over the lazy dog." > test2.txt
-dd if=/dev/urandom of=test3.bin bs=1k count=10 2>/dev/null
-
-# Binary with repeated pattern (highly compressible)
-perl -e 'print "A" x 10000' > test4.bin
-
-# Build otezip with Brotli support if not already built
-if [ ! -x "../otezip" ]; then
-    echo "Building otezip with Brotli support..."
-    cd ..
-    make clean
-    make OTEZIP_ENABLE_BROTLI=1
-    cd "$TEST_DIR"
+otezip=${1:-"$(cd "$(dirname "$0")/.." && pwd)/otezip"}
+test -x "$otezip"
+if ! "$otezip" 2>&1 | grep -q 'Use Brotli compression'; then
+	exit 0
 fi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
 
-# Path to otezip executable
-OTEZIP="../otezip"
+python3 - <<'PY'
+from pathlib import Path
+Path("payload.txt").write_bytes(b"OTEZIP Brotli checks across encoder fragments.\n" * 14000)
+Path("tiny.txt").write_bytes(b"x")
+PY
+"$otezip" -c brotli.zip payload.txt tiny.txt -z brotli
+"$otezip" -l brotli.zip > listing
+grep -q payload.txt listing
+mkdir extracted
+(cd extracted && "$otezip" -x ../brotli.zip)
+cmp payload.txt extracted/payload.txt
+cmp tiny.txt extracted/tiny.txt
 
-# Create ZIP file with Brotli compression
-echo "Creating ZIP file with Brotli compression..."
-$OTEZIP -c brotli test.zip test1.txt test2.txt test3.bin test4.bin
+# Check the actual ZIP method and extract the RFC 7932 payload for a
+# reference decoder when the external test tool is installed.
+python3 - <<'PY'
+from pathlib import Path
+import struct
+import zipfile
 
-# Extract the files to a different directory
-echo "Extracting files from ZIP..."
-mkdir -p extract
-cd extract
-$OTEZIP -x ../test.zip
+with zipfile.ZipFile("brotli.zip") as archive:
+    member, tiny = archive.infolist()
+    assert member.compress_type == 0x5242, member.compress_type
+    assert member.compress_size < member.file_size
+    assert tiny.compress_type == zipfile.ZIP_STORED
+    with open("brotli.zip", "rb") as file:
+        file.seek(member.header_offset + 26)
+        name, extra = struct.unpack("<HH", file.read(4))
+        file.seek(name + extra, 1)
+        Path("payload.br").write_bytes(file.read(member.compress_size))
+PY
 
-# Compare the extracted files with the originals
-echo "Comparing extracted files with originals..."
-errors=0
-
-for file in test1.txt test2.txt test3.bin test4.bin; do
-    if diff -q "../$file" "$file" >/dev/null; then
-        echo -e "${GREEN}✓${NC} $file matches original"
-    else
-        echo -e "${RED}✗${NC} $file differs from original!"
-        errors=$((errors + 1))
-    fi
-done
-
-# Print summary
-echo
-if [ $errors -eq 0 ]; then
-    echo -e "${GREEN}All tests passed successfully!${NC}"
-    exit_code=0
-else
-    echo -e "${RED}$errors test(s) failed!${NC}"
-    exit_code=1
+if command -v brotli >/dev/null 2>&1; then
+	brotli -d -o reference.txt payload.br
+	cmp payload.txt reference.txt
 fi
-
-# Clean up
-cd ../../
-rm -rf "$TEST_DIR"
-
-exit $exit_code

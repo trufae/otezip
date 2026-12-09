@@ -29,8 +29,11 @@
 #define OTEZIP_METHOD_DEFLATE  8
 #define OTEZIP_METHOD_LZMA    14
 #define OTEZIP_METHOD_ZSTD    93
-/* Brotli and LZ4 have no APPNOTE IDs; 97 is WavPack and 94 is MP3 there */
-#define OTEZIP_METHOD_BROTLI  97
+/* Brotli has no APPNOTE ID. OTEZIP's private method stores an RFC 7932 stream. */
+#define OTEZIP_METHOD_BROTLI  0x5242
+/* Legacy OTEZIP's private raw format shares method 97 with WavPack. */
+#define OTEZIP_METHOD_LEGACY_BROTLI 97
+/* LZ4 has no APPNOTE ID; method 94 is MP3 there. */
 #define OTEZIP_METHOD_LZ4     94
 /* Apple LZFSE shares method 99 with AE-x encryption. */
 #define OTEZIP_METHOD_APPLE_LZFSE 99

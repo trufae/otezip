@@ -43,13 +43,20 @@ Tests the LZMA compression algorithm implementation against xz (LZMA reference).
 
 **Run:** `bash test/test-lzma.sh`
 
+### test_otezip_brotli.sh
+
+Checks Brotli ZIP creation and extraction across encoder fragments, the ZIP method ID, and STORE fallback. When the `brotli` command is installed, it also decodes the ZIP payload with the reference implementation.
+
+**Run:** `sh test/test_otezip_brotli.sh`
+
 ## Method IDs
 
 - STORE: 0
 - DEFLATE: 8
 - LZMA: 14
 - ZSTD: 93
-- Brotli: 97
+- Brotli: `0x5242` (OTEZIP-specific)
+- Legacy OTEZIP Brotli: 97 (private `BROT` framing)
 - LZFSE: 100
 
 ## System Requirements

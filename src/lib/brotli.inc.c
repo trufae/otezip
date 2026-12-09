@@ -1,218 +1,206 @@
-#ifndef OBROTLI_H
-#define OBROTLI_H
+/* RFC 7932 and legacy OTEZIP Brotli adapters. */
 
-#ifdef OTEZIP_ENABLE_BROTLI
+#include "brotli/codec.inc.c"
 
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-#include "../include/otezip/zstream.h"
-#include "../include/otezip/zip.h" /* for read/write little-endian helpers */
+/* Charge the decoder's actual live allocations to the archive. Its RFC 7932
+ * history can grow to 16 MiB, but small entries need much less. */
+typedef union {
+	size_t charge;
+	void *pointer;
+	long double alignment;
+} otezip_brotli_allocation;
 
-typedef struct {
-	int quality;
-	int window_bits;
-	uint32_t crc32;
-} brotli_encoder_state;
-
-typedef struct {
-	uint32_t crc32;
-} brotli_decoder_state;
-
-static int clamp_quality(int lvl) {
-	if (lvl < 0) {
-		return 5;
+static void *otezip_brotli_alloc(void *opaque, size_t size) {
+	otezip_input *input = opaque;
+	if (size > SIZE_MAX - sizeof (otezip_brotli_allocation)) {
+		return NULL;
 	}
-	if (lvl > 11) {
-		return 11;
+	size += sizeof (otezip_brotli_allocation);
+	if (size > input->limits.max_buffered_bytes - input->buffer_used) {
+		return NULL;
 	}
-	return lvl;
+	otezip_brotli_allocation *p = malloc (size);
+	if (!p) {
+		return NULL;
+	}
+	p->charge = size;
+	input->buffer_used += size;
+	return p + 1;
 }
 
-static uint32_t my_crc32(const uint8_t *data, size_t len, uint32_t crc) {
-	extern const uint32_t crc32_table[256];
-	crc = ~crc;
-	for (size_t i = 0; i < len; i++) {
-		crc = crc32_table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+static void otezip_brotli_free(void *opaque, void *ptr) {
+	if (ptr) {
+		otezip_input *input = opaque;
+		otezip_brotli_allocation *p = (otezip_brotli_allocation *)ptr - 1;
+		input->buffer_used -= p->charge;
+		free (p);
 	}
-	return ~crc;
 }
 
-static size_t simple_compress(const uint8_t *input, size_t input_len, uint8_t *output, size_t output_len) {
-	const size_t header_size = 5 + 8 + 4;
-	if (output_len < header_size || input_len > output_len - header_size) {
-		return 0;
-	}
-	memcpy (output, "BROT", 4);
-	output[4] = 1;
-	/* Store length/checksum in little-endian fixed widths to be portable
-	 * across architectures (avoid writing host-endian `size_t`). */
-	otezip_write_le64 (output + 5, (uint64_t)input_len);
-	uint32_t checksum = my_crc32 (input, input_len, 0);
-	otezip_write_le32 (output + 5 + 8, checksum);
-	memcpy (output + 5 + 8 + 4, input, input_len);
-	return (size_t) (5 + 8 + 4 + input_len);
+static int otezip_brotli_decode_init(z_stream *strm) {
+	strm->state = BrotliDecoderCreateInstance (otezip_brotli_alloc, otezip_brotli_free, strm->opaque);
+	return strm->state? Z_OK: Z_MEM_ERROR;
 }
 
-static size_t simple_decompress(const uint8_t *input, size_t input_len, uint8_t *output, size_t output_len) {
-	if (input_len < 5 + 8 + 4) {
-		return 0;
-	}
-	if (memcmp (input, "BROT", 4) != 0) {
-		return 0;
-	}
-	/* Read fixed-width little-endian length and checksum */
-	uint64_t stored_len = otezip_read_le64 (input + 5);
-	if (stored_len > output_len) {
-		return 0;
-	}
-	if (input_len < 5 + 8 + 4 + stored_len) {
-		return 0;
-	}
-	uint32_t stored_crc = otezip_read_le32 (input + 5 + 8);
-	const uint8_t *data = input + 5 + 8 + 4;
-	uint32_t computed_crc = my_crc32 (data, stored_len, 0);
-	if (stored_crc != computed_crc) {
-		return 0;
-	}
-	memcpy (output, data, stored_len);
-	return stored_len;
-}
-
-int brotliInit(z_stream *strm, int level) {
-	if (!strm) {
-		return Z_STREAM_ERROR;
-	}
-	brotli_encoder_state *state = (brotli_encoder_state *)malloc (sizeof (brotli_encoder_state));
-	if (!state) {
-		return Z_MEM_ERROR;
-	}
-	state->quality = clamp_quality (level);
-	state->window_bits = 22;
-	state->crc32 = 0;
-	strm->state = (struct internal_state *)state;
-	strm->total_in = 0;
-	strm->total_out = 0;
+static int otezip_brotli_decode_end(z_stream *strm) {
+	BrotliDecoderDestroyInstance (strm->state);
 	return Z_OK;
 }
 
-int brotliCompress(z_stream *strm, int flush) {
-	if (!strm || !strm->state) {
-		return Z_STREAM_ERROR;
-	}
-	if (flush == Z_FINISH) {
-		size_t compressed_size = simple_compress (
-			strm->next_in, strm->avail_in, strm->next_out, strm->avail_out);
-		if (compressed_size == 0) {
-			return Z_BUF_ERROR;
-		}
-		strm->next_in += (uint32_t)strm->avail_in;
-		strm->total_in += (uint32_t)strm->avail_in;
-		strm->avail_in = 0;
-		strm->next_out += (uint32_t)compressed_size;
-		strm->total_out += (uint32_t)compressed_size;
-		strm->avail_out -= (uint32_t)compressed_size;
+static int otezip_brotli_decode(z_stream *strm, int flush) {
+	size_t in = strm->avail_in, out = strm->avail_out;
+	BrotliDecoderResult ret = BrotliDecoderDecompressStream (
+		strm->state, &in, &strm->next_in, &out, &strm->next_out, NULL);
+	strm->total_in += strm->avail_in - in;
+	strm->total_out += strm->avail_out - out;
+	strm->avail_in = (uInt)in;
+	strm->avail_out = (uInt)out;
+	switch (ret) {
+	case BROTLI_DECODER_RESULT_SUCCESS:
 		return Z_STREAM_END;
-	}
-	size_t copy_size = strm->avail_in < strm->avail_out? strm->avail_in: strm->avail_out;
-	if (copy_size > 0) {
-		memcpy (strm->next_out, strm->next_in, copy_size);
-		strm->next_in += (uint32_t)copy_size;
-		strm->next_out += (uint32_t)copy_size;
-		strm->avail_in -= (uint32_t)copy_size;
-		strm->avail_out -= (uint32_t)copy_size;
-		strm->total_in += (uint32_t)copy_size;
-		strm->total_out += (uint32_t)copy_size;
-	}
-	return Z_OK;
-}
-
-int brotliEnd(z_stream *strm) {
-	if (!strm || !strm->state) {
-		return Z_STREAM_ERROR;
-	}
-	free (strm->state);
-	strm->state = NULL;
-	return Z_OK;
-}
-
-int brotliDecompressInit(z_stream *strm) {
-	if (!strm) {
-		return Z_STREAM_ERROR;
-	}
-	brotli_decoder_state *state = (brotli_decoder_state *)malloc (sizeof (brotli_decoder_state));
-	if (!state) {
-		return Z_MEM_ERROR;
-	}
-	state->crc32 = 0;
-	strm->state = (struct internal_state *)state;
-	strm->total_in = 0;
-	strm->total_out = 0;
-	return Z_OK;
-}
-
-int brotliDecompress(z_stream *strm, int flush) {
-	(void)flush;
-	if (!strm || !strm->state) {
-		return Z_STREAM_ERROR;
-	}
-	size_t decompressed_size = simple_decompress (
-		strm->next_in, strm->avail_in, strm->next_out, strm->avail_out);
-	if (decompressed_size == 0) {
-		if (strm->avail_in >= 5 + 8) {
-			uint64_t stored_len_tmp = otezip_read_le64 (strm->next_in + 5);
-			if (stored_len_tmp == 0) {
-				strm->next_in += strm->avail_in;
-				strm->total_in += strm->avail_in;
-				strm->avail_in = 0;
-				return Z_STREAM_END;
-			}
-		}
+	case BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT:
+		return Z_OK;
+	case BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT:
+		return flush == Z_FINISH? Z_DATA_ERROR: Z_BUF_ERROR;
+	default:
 		return Z_DATA_ERROR;
 	}
-	strm->next_in += (uint32_t)strm->avail_in;
-	strm->total_in += (uint32_t)strm->avail_in;
-	strm->avail_in = 0;
-	strm->next_out += (uint32_t)decompressed_size;
-	strm->total_out += (uint32_t)decompressed_size;
-	strm->avail_out -= (uint32_t)decompressed_size;
-	return Z_STREAM_END;
 }
 
-int brotliDecompressEnd(z_stream *strm) {
-	if (!strm || !strm->state) {
-		return Z_STREAM_ERROR;
+/* The one-pass encoder works on <= 256 KiB independently of prior input.
+ * Carry its final partial byte into the next fragment of the same stream. */
+#define OTEZIP_BROTLI_FRAGMENT (1u << 18)
+
+static unsigned otezip_brotli_hash_slots(size_t input_size) {
+	unsigned slots = 1u << 9;
+	while (slots < input_size && slots < (1u << 15)) {
+		slots <<= 2;
 	}
-	free (strm->state);
-	strm->state = NULL;
+	return slots;
+}
+
+static int otezip_brotli_encode_noop(z_stream *strm) {
+	(void)strm;
 	return Z_OK;
 }
 
-int brotliCompressInit2(z_stream *strm, int level, int windowBits, int memLevel, int strategy) {
-	(void)windowBits;
-	(void)memLevel;
-	(void)strategy;
-	return brotliInit (strm, level);
+static size_t otezip_brotli_bound(size_t n) {
+	return n; /* Stop as soon as the compressed form can no longer save space. */
 }
 
-int brotliCompressInit2_(z_stream *strm, int level, int windowBits, int memLevel, int strategy, const char *version, int stream_size) {
-	(void)version;
-	(void)stream_size;
-	return brotliCompressInit2 (strm, level, windowBits, memLevel, strategy);
+static int otezip_brotli_encode(z_stream *strm, int flush) {
+	if (flush != Z_FINISH || !strm->avail_in || !strm->avail_out) {
+		return Z_BUF_ERROR;
+	}
+	size_t fragment = strm->avail_in < OTEZIP_BROTLI_FRAGMENT? strm->avail_in: OTEZIP_BROTLI_FRAGMENT;
+	unsigned slots = otezip_brotli_hash_slots (fragment);
+	/* Upstream's scratch bound includes space for wide bit writes and for
+	 * trying a compressed fragment before falling back to raw bytes. */
+	uint8_t *scratch = malloc (2 * fragment + 503);
+	int *table = malloc (slots * sizeof (int));
+	if (!scratch || !table) {
+		free (scratch);
+		free (table);
+		return Z_MEM_ERROR;
+	}
+	BrotliOnePassArena arena = { 0 };
+	BrotliInitCommandPrefixCodes (&arena);
+	size_t input_pos = 0, output_pos = 0;
+	uint8_t carry = 3; /* RFC 7932 WBITS = 18, encoded in four bits. */
+	size_t carry_bits = 4;
+	int ret = Z_BUF_ERROR;
+	while (input_pos < strm->avail_in) {
+		size_t n = strm->avail_in - input_pos;
+		if (n > fragment) {
+			n = fragment;
+		}
+		unsigned block_slots = otezip_brotli_hash_slots (n);
+		memset (table, 0, block_slots * sizeof (int));
+		scratch[0] = carry;
+		size_t bits = carry_bits;
+		int last = n == strm->avail_in - input_pos;
+		BrotliCompressFragmentFast (&arena, strm->next_in + input_pos, n, last,
+			table, block_slots, &bits, scratch);
+		size_t bytes = bits >> 3;
+		if (bytes >= strm->avail_out - output_pos) {
+			break;
+		}
+		memcpy (strm->next_out + output_pos, scratch, bytes);
+		output_pos += bytes;
+		input_pos += n;
+		if (last) {
+			ret = Z_STREAM_END;
+			break;
+		}
+		carry_bits = bits & 7;
+		carry = carry_bits? scratch[bytes] & ((1u << carry_bits) - 1): 0;
+	}
+	free (table);
+	free (scratch);
+	if (ret == Z_STREAM_END) {
+		strm->next_in += input_pos;
+		strm->avail_in -= (uInt)input_pos;
+		strm->total_in += input_pos;
+		strm->next_out += output_pos;
+		strm->avail_out -= (uInt)output_pos;
+		strm->total_out += output_pos;
+	}
+	return ret;
 }
 
-int brotliDecompressInit2(z_stream *strm, int windowBits) {
-	(void)windowBits;
-	return brotliDecompressInit (strm);
+/* Method 97 in older OTEZIP archives is a raw copy preceded by its own
+ * length and checksum. Only this tagged format is accepted for legacy 97. */
+typedef struct {
+	uint32_t remaining;
+	uint32_t crc, expected_crc;
+	int started;
+} otezip_legacy_brotli;
+
+static int otezip_legacy_brotli_init(z_stream *strm) {
+	strm->state = calloc (1, sizeof (otezip_legacy_brotli));
+	return strm->state? Z_OK: Z_MEM_ERROR;
 }
 
-int brotliDecompressInit2_(z_stream *strm, int windowBits, const char *version, int stream_size) {
-	(void)windowBits;
-	(void)version;
-	(void)stream_size;
-	return brotliDecompressInit (strm);
+static int otezip_legacy_brotli_end(z_stream *strm) {
+	free (strm->state);
+	return Z_OK;
 }
 
-#endif /* OTEZIP_ENABLE_BROTLI */
+static int otezip_legacy_brotli_decode(z_stream *strm, int flush) {
+	otezip_legacy_brotli *s = strm->state;
+	if (!s->started) {
+		const unsigned header = 17;
+		if (strm->avail_in < header) {
+			return flush == Z_FINISH? Z_DATA_ERROR: Z_BUF_ERROR;
+		}
+		if (memcmp (strm->next_in, "BROT\x01", 5) != 0 || otezip_rd32 (strm->next_in + 9)) {
+			return Z_DATA_ERROR;
+		}
+		s->remaining = otezip_rd32 (strm->next_in + 5);
+		s->expected_crc = otezip_rd32 (strm->next_in + 13);
+		s->started = 1;
+		strm->next_in += header;
+		strm->avail_in -= header;
+		strm->total_in += header;
+	}
 
-#endif /* MBROTLI_H */
+	unsigned n = strm->avail_in < strm->avail_out? strm->avail_in: strm->avail_out;
+	if (n > s->remaining) {
+		n = s->remaining;
+	}
+	if (n) {
+		s->crc = otezip_crc32 (s->crc, strm->next_in, n);
+		memcpy (strm->next_out, strm->next_in, n);
+		strm->next_in += n;
+		strm->avail_in -= n;
+		strm->total_in += n;
+		strm->next_out += n;
+		strm->avail_out -= n;
+		strm->total_out += n;
+		s->remaining -= n;
+	}
+	if (!s->remaining) {
+		return s->crc == s->expected_crc? Z_STREAM_END: Z_DATA_ERROR;
+	}
+	return flush == Z_FINISH && strm->avail_out? Z_DATA_ERROR: Z_OK;
+}

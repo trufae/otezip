@@ -77,9 +77,6 @@ static int otezip_truncate_here(FILE *fp) {
 #if OTEZIP_ENABLE_LZMA
 #include "lzma.inc.c"
 #endif
-#if OTEZIP_ENABLE_BROTLI
-#include "brotli.inc.c"
-#endif
 
 /* Local/central directory signatures */
 #define OTEZIP_SIG_LFH 0x04034b50u
@@ -128,7 +125,7 @@ int otezip_method_from_string(const char *method_name) {
 #ifdef OTEZIP_ENABLE_LZMA
 		{ "lzma", OTEZIP_METHOD_LZMA },
 #endif
-#ifdef OTEZIP_ENABLE_BROTLI
+#if OTEZIP_ENABLE_BROTLI
 		{ "brotli", OTEZIP_METHOD_BROTLI },
 #endif
 #if OTEZIP_ENABLE_LZFSE
@@ -201,6 +198,10 @@ typedef struct otezip_input {
 	int verify_crc;
 	int legacy_codecs;
 } otezip_input;
+
+#if OTEZIP_ENABLE_BROTLI
+#include "brotli.inc.c"
+#endif
 
 static void otezip_input_init(otezip_input *input) {
 	input->refs = 1;
@@ -575,15 +576,6 @@ static size_t otezip_lzma_bound(size_t n) {
 	return n + OTEZIP_LZMA_HEADER_SIZE + n / OTEZIP_LZMA_OVERHEAD_RATIO;
 }
 #endif
-#ifdef OTEZIP_ENABLE_BROTLI
-static int otezip_brotli_init(z_stream *strm) {
-	return brotliInit (strm, Z_DEFAULT_COMPRESSION);
-}
-static size_t otezip_brotli_bound(size_t n) {
-	return n * 2 + 64;
-}
-#endif
-
 static const otezip_codec otezip_codecs[] = {
 #ifdef OTEZIP_ENABLE_DEFLATE
 	{ OTEZIP_METHOD_DEFLATE, otezip_inflate_init, otezip_inflate, otezip_inflateEnd, otezip_deflate_init, otezip_deflate, otezip_deflateEnd, otezip_deflate_bound, 1 },
@@ -599,8 +591,11 @@ static const otezip_codec otezip_codecs[] = {
 #ifdef OTEZIP_ENABLE_LZMA
 	{ OTEZIP_METHOD_LZMA, lzmaDecompressInit, lzmaDecompress, lzmaDecompressEnd, otezip_lzma_init, lzmaCompress, lzmaEnd, otezip_lzma_bound, 1 },
 #endif
-#ifdef OTEZIP_ENABLE_BROTLI
-	{ OTEZIP_METHOD_BROTLI, brotliDecompressInit, brotliDecompress, brotliDecompressEnd, otezip_brotli_init, brotliCompress, brotliEnd, otezip_brotli_bound, 0 },
+#if OTEZIP_ENABLE_BROTLI
+	{ OTEZIP_METHOD_BROTLI, otezip_brotli_decode_init, otezip_brotli_decode, otezip_brotli_decode_end,
+		otezip_brotli_encode_noop, otezip_brotli_encode, otezip_brotli_encode_noop, otezip_brotli_bound, 1 },
+	{ OTEZIP_METHOD_LEGACY_BROTLI, otezip_legacy_brotli_init, otezip_legacy_brotli_decode, otezip_legacy_brotli_end,
+		NULL, NULL, NULL, NULL, 1 },
 #endif
 	{ 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0 } /* sentinel */
 };
@@ -618,7 +613,8 @@ int otezip_method_is_supported(int method, int legacy) {
 	if (method == OTEZIP_METHOD_STORE) {
 		return 1;
 	}
-	if (method < 0 || method > UINT16_MAX || (method != OTEZIP_METHOD_DEFLATE && !legacy)) {
+	if (method < 0 || method > UINT16_MAX ||
+		(method != OTEZIP_METHOD_DEFLATE && method != OTEZIP_METHOD_BROTLI && !legacy)) {
 		return 0;
 	}
 	const otezip_codec *codec = otezip_codec_find ((uint16_t)method);
@@ -1261,7 +1257,8 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	otezip_input *input = za->input;
 	const otezip_codec *codec = otezip_codec_find (e->method);
 	int stored = e->method == OTEZIP_METHOD_STORE;
-	int legacy = e->method != OTEZIP_METHOD_DEFLATE && e->method != OTEZIP_METHOD_APPLE_LZFSE;
+	int legacy = e->method != OTEZIP_METHOD_DEFLATE && e->method != OTEZIP_METHOD_APPLE_LZFSE &&
+		e->method != OTEZIP_METHOD_BROTLI;
 	if ((!stored && (!codec || (legacy && !input->legacy_codecs))) ||
 		!otezip_entry_within_limits (input, e)) {
 		return NULL;
@@ -1281,13 +1278,13 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	charge += streams? sizeof (otezip_stream): (uint64_t)e->comp_size + e->uncomp_size + 2 + 512 * 1024u;
 	if (streams && codec) {
 		/* Input chunk, window and decoder tables. */
-		charge += capacity;
+		uint64_t workspace = e->method == OTEZIP_METHOD_BROTLI? 0: 65536;
 #if OTEZIP_ENABLE_LZFSE
-		charge += e->method == OTEZIP_METHOD_APPLE_LZFSE?
-			otezip_lzfse_buffer_charge (e->comp_size): 65536;
-#else
-		charge += 65536;
+		if (e->method == OTEZIP_METHOD_APPLE_LZFSE) {
+			workspace = otezip_lzfse_buffer_charge (e->comp_size);
+		}
 #endif
+		charge += (capacity? capacity: 1) + workspace;
 	}
 	if (charge > input->limits.max_buffered_bytes - input->buffer_used) {
 		return NULL;
@@ -1321,11 +1318,15 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	st->expected_crc = e->crc32;
 	st->verify_crc = input->verify_crc;
 	st->next_offset = e->data_ofs;
+	input->buffer_used += charge;
 	if (codec) {
 		st->input_left = e->comp_size;
 		st->capacity = (uint32_t)capacity;
 		st->cbuf = (uint8_t *)malloc (st->capacity? st->capacity: 1u);
+		st->strm.next_in = st->cbuf;
+		st->strm.opaque = input;
 		if (!st->cbuf || codec->dec_init (&st->strm) != Z_OK) {
+			input->buffer_used -= charge;
 			otezip_stream_free (st);
 			free (zf);
 			return NULL;
@@ -1335,13 +1336,13 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	zf->stream = st;
 	/* Empty entries are complete right away; validate them at open */
 	if (zf->size == 0 && otezip_stream_finish (st) != 0) {
+		input->buffer_used -= charge;
 		otezip_stream_free (st);
 		free (zf);
 		return NULL;
 	}
 	zf->buffer_charge = charge;
 	zf->budget = input;
-	input->buffer_used += charge;
 	input->output_used += zf->size;
 	input->opened_entry = 1;
 	return zf;
