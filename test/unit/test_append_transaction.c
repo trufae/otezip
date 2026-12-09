@@ -1,6 +1,12 @@
+#define _GNU_SOURCE
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef __APPLE__
+#include <sys/xattr.h>
+#endif
 
 /* Inject a short write only into the append transaction's output stream. */
 static FILE *fault_stream;
@@ -71,6 +77,11 @@ static void check_entry(zip_file_t *entry, const char *text) {
 	CHECK (zip_fclose (entry) == 0);
 }
 
+static void check_cloexec(FILE *fp) {
+	int flags = fcntl (fileno (fp), F_GETFD);
+	CHECK (flags >= 0 && (flags & FD_CLOEXEC));
+}
+
 enum append_fault { PAYLOAD_WRITE, DIRECTORY_WRITE, OUTPUT_CLOSE };
 
 static void check_failed_append(const char *path, const uint8_t *saved, size_t size, enum append_fault fault) {
@@ -110,8 +121,23 @@ int main(void) {
 	CHECK (add_text (archive, "original", "initial data") == 0);
 	CHECK (zip_close (archive) == 0);
 	CHECK (chmod (path, 0640) == 0);
+#if defined(__APPLE__) || defined(__linux__)
+	const char attr[] = "user.otezip-append-test";
+	const uint8_t expected[] = { 0x31, 0x00, 0x32 };
+#ifdef __APPLE__
+	CHECK (setxattr (path, attr, expected, sizeof (expected), 0, 0) == 0);
+#else
+	CHECK (setxattr (path, attr, expected, sizeof (expected), 0) == 0);
+#endif
+#endif
 	uint8_t original[512];
 	size_t size = read_zip (path, original);
+
+	CHECK (link (path, other) == 0);
+	CHECK (zip_open (path, ZIP_CREATE, NULL) == NULL);
+	check_original (path, original, size);
+	check_original (other, original, size);
+	CHECK (unlink (other) == 0);
 
 	check_failed_append (path, original, size, PAYLOAD_WRITE);
 	check_failed_append (path, original, size, DIRECTORY_WRITE);
@@ -125,12 +151,24 @@ int main(void) {
 
 	archive = zip_open (path, ZIP_CREATE, NULL);
 	CHECK (archive);
+	check_cloexec (archive->fp);
+	check_cloexec (archive->input->append->original);
 	CHECK (add_text (archive, "appended", "new data") == 0);
 	check_original (path, original, size);
 	zip_file_t *reader = zip_fopen_index (archive, 1, 0);
 	CHECK (reader);
 	CHECK (zip_close (archive) == 0);
+	check_cloexec (reader->budget->fp);
 	check_entry (reader, "new data");
+#if defined(__APPLE__) || defined(__linux__)
+	uint8_t value[sizeof (expected)];
+#ifdef __APPLE__
+	CHECK (getxattr (path, attr, value, sizeof (value), 0, 0) == sizeof (value));
+#else
+	CHECK (getxattr (path, attr, value, sizeof (value)) == sizeof (value));
+#endif
+	CHECK (memcmp (value, expected, sizeof (value)) == 0);
+#endif
 	struct stat mode;
 	CHECK (stat (path, &mode) == 0 && (mode.st_mode & 0777) == 0640);
 	archive = zip_open (path, ZIP_RDONLY, NULL);

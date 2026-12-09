@@ -31,11 +31,18 @@
 #include <io.h>
 #include <direct.h>
 #include <windows.h>
+#include <aclapi.h>
 #define unlink _unlink
 #define otezip_seek _fseeki64
 #define otezip_tell _ftelli64
 #else
 #include <unistd.h>
+#ifdef __APPLE__
+#include <copyfile.h>
+#include <sys/acl.h>
+#elif defined(__linux__)
+#include <sys/xattr.h>
+#endif
 #if !defined(__wasi__)
 #include <sys/file.h>
 #endif
@@ -862,27 +869,15 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 		return NULL;
 	}
 	otezip_input *input = (otezip_input *)calloc (1, sizeof (*input));
-	if (!input || otezip_seek (fp, 0, SEEK_END) != 0) {
+	if (!input) {
 		if (errorp) {
 			*errorp = ZIP_ER_READ;
 		}
-		free (input);
-		fclose (fp);
-		free (za);
-		return NULL;
-	}
-	int64_t size = otezip_tell (fp);
-	if (size < 0) {
-		if (errorp) {
-			*errorp = ZIP_ER_READ;
-		}
-		free (input);
 		fclose (fp);
 		free (za);
 		return NULL;
 	}
 	input->fp = fp;
-	input->size = (uint64_t)size;
 	otezip_input_init (input);
 	za->input = input;
 	za->fp = fp;
@@ -893,6 +888,18 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 		za->mode = 0;
 		zip_close (za);
 		return NULL;
+	}
+	if (!append) {
+		int64_t size = otezip_seek (fp, 0, SEEK_END) == 0? otezip_tell (fp): -1;
+		if (size < 0) {
+			if (errorp) {
+				*errorp = ZIP_ER_READ;
+			}
+			za->mode = 0;
+			zip_close (za);
+			return NULL;
+		}
+		input->size = (uint64_t)size;
 	}
 	if (za->mode == 0 || append) {
 		/* Load central directory for existing archive */
