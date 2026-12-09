@@ -12,10 +12,19 @@
 static const uint8_t six_ff[] = { 0xfb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01 };
 
 static int test_fast_lookahead(void) {
-	uint8_t data[2048], encoded[4096], decoded[sizeof (data) + 1];
-	for (size_t i = 0; i < sizeof (data); i++) {
+	enum { pattern_size = 4096 };
+	uint8_t data[3 * pattern_size], encoded[2 * sizeof (data)], decoded[sizeof (data) + 1];
+	for (size_t i = 0; i < pattern_size / 2; i++) {
 		data[i] = (uint8_t)((i / 17) % 13);
 	}
+	uint32_t prng = 1729;
+	for (size_t i = pattern_size / 2; i < pattern_size; i++) {
+		prng = prng * 1664525u + 1013904223u;
+		data[i] = (uint8_t)(prng >> 24);
+	}
+	/* Later copies of the pattern can reference history from previous reads. */
+	memcpy (data + pattern_size, data, pattern_size);
+	memcpy (data + 2 * pattern_size, data, pattern_size);
 	z_stream strm = { 0 };
 	if (deflateInit2 (&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
 		return 1;
@@ -33,7 +42,7 @@ static int test_fast_lookahead(void) {
 	memset (encoded + encoded_size, 0xa5, 8);
 
 	/* Zero selects a small initial read followed by a large read. */
-	static const unsigned chunks[] = { 257, 258, 259, sizeof (decoded), 0 };
+	static const unsigned chunks[] = { 257, 258, 259, 1031, sizeof (decoded), 0 };
 	for (size_t i = 0; i < sizeof (chunks) / sizeof (chunks[0]); i++) {
 		memset (&strm, 0, sizeof (strm));
 		if (inflateInit2 (&strm, -MAX_WBITS) != Z_OK) {
