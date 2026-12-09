@@ -26,7 +26,7 @@ standalone CRC-32. Use `--baseline PATH` to compare another checkout and
 ./otezip -a archive.zip file3 -z store
 ```
 
-Appending to an existing ZIP requires space for a temporary copy of its entries beside the archive. OTEZIP replaces the archive after the update has been written and closed successfully.
+Appending to an existing ZIP requires space for a temporary copy of its entries beside the archive. OTEZIP replaces the archive after the update has been written and closed successfully. Append requires a single-link archive and a filesystem where the platform backend can retain its access controls. On Windows, files with filesystem encryption (EFS), alternate streams, or Dynamic Access Control metadata require a different update workflow.
 
 Extraction skips existing destinations unless `-f` is set. Both modes publish files after reading and verifying their contents. `--no-verify-crc` permits checksum mismatches and prints a warning. `--ignore-zipbomb` relaxes output and expansion budgets for trusted input.
 
