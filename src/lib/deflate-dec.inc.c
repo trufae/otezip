@@ -42,7 +42,10 @@ typedef struct {
 
 	/* Wrapper handling */
 	wrap_format wrap; /* Wrapper format */
-	int header_done; /* Has header been processed? */
+	int header_done;
+	int data_done;
+	int trailer_done;
+	uint32_t checksum;
 
 	/* Pending copy state (for resuming after output buffer full) */
 	int pending_copy; /* Non-zero if there's a pending copy operation */
@@ -424,7 +427,7 @@ static void init_fixed_huffman(inflate_state *state) {
 #define GZIP_FCOMMENT 0x10
 
 /* Skip gzip header, returns bytes consumed or -1 on error */
-static int skip_gzip_header(const uint8_t *buf, size_t len) {
+static int64_t skip_gzip_header(const uint8_t *buf, size_t len) {
 	if (len < 10) {
 		return -1; /* Need at least 10 bytes for minimal gzip header */
 	}
@@ -437,6 +440,9 @@ static int skip_gzip_header(const uint8_t *buf, size_t len) {
 		return -1;
 	}
 	uint8_t flags = buf[3];
+	if (flags & 0xe0) {
+		return -1;
+	}
 	/* Skip: flags (1), mtime (4), xfl (1), os (1) = 7 bytes after magic+method */
 	size_t pos = 10;
 
@@ -471,14 +477,17 @@ static int skip_gzip_header(const uint8_t *buf, size_t len) {
 		}
 		pos++; /* Skip the null terminator */
 	}
-	/* Skip header CRC if present */
 	if (flags & GZIP_FHCRC) {
-		pos += 2;
-		if (pos > len) {
+		if (len - pos < 2) {
 			return -1;
 		}
+		uint16_t expected = (uint16_t)(buf[pos] | (buf[pos + 1] << 8));
+		if ((uint16_t)otezip_crc32 (0, buf, pos) != expected) {
+			return -1;
+		}
+		pos += 2;
 	}
-	return (int)pos;
+	return (int64_t)pos;
 }
 
 /* Skip zlib header, returns bytes consumed or -1 on error */
@@ -497,15 +506,10 @@ static int skip_zlib_header(const uint8_t *buf, size_t len) {
 	if ((cmf * 256 + flg) % 31 != 0) {
 		return -1;
 	}
-	size_t pos = 2;
-	/* Skip preset dictionary if present */
-	if (flg & 0x20) {
-		pos += 4;
-		if (pos > len) {
-			return -1;
-		}
+	if (flg & 0x20 || cmf >> 4 > 7) {
+		return -1;
 	}
-	return (int)pos;
+	return 2;
 }
 
 /* Compatibility wrapper for zlib */
@@ -530,7 +534,7 @@ int otezip_inflateInit2(z_stream *strm, int windowBits) {
 	int actual_bits = windowBits;
 	if (windowBits < 0) {
 		wrap = WRAP_NONE;
-		actual_bits = -windowBits;
+		actual_bits = windowBits < -15? 15: -windowBits;
 	} else if (windowBits >= 40) {
 		wrap = WRAP_AUTO;
 		actual_bits = windowBits - 32;
@@ -623,44 +627,8 @@ static int do_copy_from_window(z_stream *strm, inflate_state *state, int length,
 	return Z_OK;
 }
 
-int otezip_inflate(z_stream *strm, int flush) {
-	if (!strm || !strm->state) {
-		return Z_STREAM_ERROR;
-	}
-	inflate_state *state = (inflate_state *)strm->state;
+static int inflate_blocks(z_stream *strm, inflate_state *state, int flush) {
 	int ret = Z_OK;
-
-	/* Handle wrapper header if not yet processed */
-	if (!state->header_done && state->wrap != WRAP_NONE) {
-		int skip = 0;
-		if (state->wrap == WRAP_GZIP) {
-			skip = skip_gzip_header (strm->next_in, strm->avail_in);
-			if (skip < 0) {
-				return Z_DATA_ERROR;
-			}
-		} else if (state->wrap == WRAP_ZLIB) {
-			skip = skip_zlib_header (strm->next_in, strm->avail_in);
-			if (skip < 0) {
-				return Z_DATA_ERROR;
-			}
-		} else if (state->wrap == WRAP_AUTO) {
-			/* Auto-detect: try gzip first, then zlib */
-			if (strm->avail_in >= 2 && strm->next_in[0] == 0x1f && strm->next_in[1] == 0x8b) {
-				skip = skip_gzip_header (strm->next_in, strm->avail_in);
-			} else {
-				skip = skip_zlib_header (strm->next_in, strm->avail_in);
-			}
-			if (skip < 0) {
-				return Z_DATA_ERROR;
-			}
-		}
-		if (skip > 0) {
-			strm->next_in += skip;
-			strm->avail_in -= skip;
-			strm->total_in += skip;
-		}
-		state->header_done = 1;
-	}
 
 	/* Resume any pending literal first */
 	if (state->pending_literal >= 0) {
@@ -688,7 +656,7 @@ int otezip_inflate(z_stream *strm, int flush) {
 	while (strm->avail_in > 0 || state->bits_in_buffer > 0) {
 		/* Process based on current state */
 		switch (state->state) {
-			case 0: { /* Block header */
+		case 0: { /* Block header */
 			int header = get_bits (strm, state, 3);
 			if (header < 0) {
 				return flush == Z_FINISH? Z_DATA_ERROR: Z_BUF_ERROR;
@@ -718,7 +686,7 @@ int otezip_inflate(z_stream *strm, int flush) {
 				state->state = 2;
 				break;
 
-				case BLOCK_DYNAMIC: {
+			case BLOCK_DYNAMIC: {
 				inflate_position pos = save_position (strm, state);
 				ret = read_dynamic_huffman (strm, state);
 				if (ret == Z_BUF_ERROR) {
@@ -868,6 +836,88 @@ int otezip_inflate(z_stream *strm, int flush) {
 
 	/* We have output space but no input - need more input data */
 	return Z_BUF_ERROR;
+}
+
+static uint32_t inflate_adler32(uint32_t adler, const uint8_t *data, size_t size) {
+	uint32_t a = adler & 0xffffu;
+	uint32_t b = adler >> 16;
+	while (size) {
+		size_t n = size > 5552u? 5552u: size;
+		size -= n;
+		while (n--) {
+			a += *data++;
+			b += a;
+		}
+		a %= 65521u;
+		b %= 65521u;
+	}
+	return (b << 16) | a;
+}
+
+static uint32_t inflate_read32(const uint8_t *p, int little_endian) {
+	if (little_endian) {
+		return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+	}
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+int otezip_inflate(z_stream *strm, int flush) {
+	if (!strm || !strm->state) {
+		return Z_STREAM_ERROR;
+	}
+	inflate_state *state = (inflate_state *)strm->state;
+	if (state->wrap == WRAP_NONE) {
+		return inflate_blocks (strm, state, flush);
+	}
+	if (state->trailer_done) {
+		return Z_STREAM_END;
+	}
+	if (!state->header_done) {
+		if (state->wrap == WRAP_AUTO) {
+			if (strm->avail_in < 2) {
+				return flush == Z_FINISH? Z_DATA_ERROR: Z_BUF_ERROR;
+			}
+			state->wrap = strm->next_in[0] == 0x1f && strm->next_in[1] == 0x8b? WRAP_GZIP: WRAP_ZLIB;
+		}
+		int64_t n = state->wrap == WRAP_GZIP?
+			skip_gzip_header (strm->next_in, strm->avail_in):
+			skip_zlib_header (strm->next_in, strm->avail_in);
+		if (n < 0) {
+			return flush == Z_FINISH? Z_DATA_ERROR: Z_BUF_ERROR;
+		}
+		strm->next_in += n;
+		strm->avail_in -= (uInt)n;
+		strm->total_in += (uLong)n;
+		state->checksum = state->wrap == WRAP_ZLIB? 1: 0;
+		state->header_done = 1;
+	}
+
+	int gzip = state->wrap == WRAP_GZIP;
+	if (!state->data_done) {
+		const uint8_t *out = strm->next_out;
+		uInt before = strm->avail_out;
+		int ret = inflate_blocks (strm, state, flush);
+		size_t n = before - strm->avail_out;
+		state->checksum = gzip? otezip_crc32 (state->checksum, out, n): inflate_adler32 (state->checksum, out, n);
+		if (ret != Z_STREAM_END) {
+			return ret;
+		}
+		state->data_done = 1;
+	}
+
+	uInt trailer = gzip? 8: 4;
+	if (strm->avail_in < trailer) {
+		return flush == Z_FINISH? Z_DATA_ERROR: Z_BUF_ERROR;
+	}
+	if (inflate_read32 (strm->next_in, gzip) != state->checksum ||
+		(gzip && inflate_read32 (strm->next_in + 4, 1) != (uint32_t)strm->total_out)) {
+		return Z_DATA_ERROR;
+	}
+	strm->next_in += trailer;
+	strm->avail_in -= trailer;
+	strm->total_in += trailer;
+	state->trailer_done = 1;
+	return Z_STREAM_END;
 }
 
 int otezip_inflateEnd(z_stream *strm) {

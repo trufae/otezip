@@ -596,56 +596,45 @@ static int extract_all(const char *path) {
 	return failures? 1: 0;
 }
 
-/* Inflate a gzip/zlib buffer (header auto-detected) into fout in fixed
- * chunks, so memory use does not depend on the decompressed size. The input
- * stays one buffer: inflate cannot resume a symbol split across calls.
- * Returns 0 on success and sets *out_size to the decompressed size. */
-static int inflate_to_file(const uint8_t *input_data, size_t input_size, FILE *fout, size_t *out_size) {
-	z_stream strm;
-	memset (&strm, 0, sizeof (strm));
-	strm.next_in = (uint8_t *)input_data;
-	strm.avail_in = UINT_CLAMP (input_size);
-
-	if (otezip_inflateInit2 (&strm, MAX_WBITS + 32) != Z_OK) {
-		fprintf (stderr, "inflateInit2 failed\n");
+/* Each gzip member has its own decoder and validated trailer. */
+static int inflate_to_file(const uint8_t *input, size_t input_size, FILE *fout, size_t *out_size) {
+	uint8_t chunk[65536];
+	size_t pos = 0;
+	size_t total = 0;
+	int gzip = input_size >= 2 && input[0] == 0x1f && input[1] == 0x8b;
+	do {
+		z_stream strm = { 0 };
+		strm.next_in = input + pos;
+		if (otezip_inflateInit2 (&strm, gzip? MAX_WBITS + 16: MAX_WBITS) != Z_OK) {
+			return -1;
+		}
+		int ret;
+		do {
+			size_t left = input_size - (size_t)(strm.next_in - input);
+			strm.avail_in = UINT_CLAMP (left);
+			strm.next_out = chunk;
+			strm.avail_out = sizeof (chunk);
+			const uint8_t *before = strm.next_in;
+			ret = otezip_inflate (&strm, left > UINT_MAX? Z_NO_FLUSH: Z_FINISH);
+			size_t have = sizeof (chunk) - strm.avail_out;
+			if ((ret != Z_OK && ret != Z_BUF_ERROR && ret != Z_STREAM_END) ||
+				(ret != Z_STREAM_END && !have && strm.next_in == before) || have > SIZE_MAX - total ||
+				(have && fwrite (chunk, 1, have, fout) != have)) {
+				otezip_inflateEnd (&strm);
+				fprintf (stderr, "Invalid compressed data or output write failed\n");
+				return -1;
+			}
+			total += have;
+		} while (ret != Z_STREAM_END);
+		pos = (size_t)(strm.next_in - input);
+		otezip_inflateEnd (&strm);
+	} while (gzip && pos < input_size);
+	if (pos != input_size) {
+		fprintf (stderr, "Unexpected bytes after the zlib stream\n");
 		return -1;
 	}
-
-	uint8_t chunk[65536];
-	int ok = 0;
-	for (;;) {
-		/* Feed the rest of inputs larger than avail_in can hold */
-		if (strm.avail_in == 0) {
-			size_t consumed = (size_t)(strm.next_in - input_data);
-			strm.avail_in = UINT_CLAMP (input_size - consumed);
-		}
-		strm.next_out = chunk;
-		strm.avail_out = sizeof (chunk);
-		uLong in_before = strm.total_in;
-		int ret = otezip_inflate (&strm, Z_NO_FLUSH);
-		size_t have = sizeof (chunk) - strm.avail_out;
-		if (have > 0 && fwrite (chunk, 1, have, fout) != have) {
-			fprintf (stderr, "Failed to write output file\n");
-			break;
-		}
-		if (ret == Z_STREAM_END) {
-			ok = 1;
-			break;
-		}
-		if (ret != Z_OK && ret != Z_BUF_ERROR) {
-			fprintf (stderr, "inflate failed: %d (avail_in=%u total_out=%lu)\n",
-				ret, strm.avail_in, (unsigned long)strm.total_out);
-			break;
-		}
-		if (have == 0 && strm.total_in == in_before) {
-			fprintf (stderr, "inflate failed: truncated input\n");
-			break;
-		}
-	}
-
-	*out_size = (size_t)strm.total_out;
-	otezip_inflateEnd (&strm);
-	return ok? 0: -1;
+	*out_size = total;
+	return 0;
 }
 
 /* Deflate (compress) a buffer with gzip framing.

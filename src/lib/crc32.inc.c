@@ -1,3 +1,6 @@
+#ifndef OTEZIP_CRC32_IMPL
+#define OTEZIP_CRC32_IMPL
+
 /* The ARM CRC instruction set includes the IEEE polynomial used by ZIP. */
 #if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #include <arm_acle.h>
@@ -60,3 +63,5 @@ static uint32_t otezip_crc32(uint32_t crc, const void *buf, size_t len) {
 	}
 	return ~crc;
 }
+
+#endif
