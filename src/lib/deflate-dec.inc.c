@@ -711,6 +711,24 @@ static void copy_earlier_match(const inflate_state *state, const uint8_t *batch_
 	repeat_match (out, seed, length);
 }
 
+/* Matches have at least three bytes. Use constant-size loads and stores for
+ * short nonoverlapping copies, touching only bytes within the match. */
+static inline void copy_match_bytes(uint8_t *out, const uint8_t *source, unsigned length) {
+	if (length < 8) {
+		if (length == 3) {
+			memcpy (out, source, 3);
+		} else {
+			memcpy (out, source, 4);
+			memcpy (out + length - 4, source + length - 4, 4);
+		}
+	} else if (length < 16) {
+		memcpy (out, source, 8);
+		memcpy (out + length - 8, source + length - 8, 8);
+	} else {
+		memcpy (out, source, length);
+	}
+}
+
 /* A pair of root codes and their extra bits fit in 36 bits. Process only complete
  * matches here. Long codes and stream boundaries go through the ordinary decoder. */
 static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_capacity) {
@@ -776,7 +794,7 @@ static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_cap
 			if (distance <= call_capacity - output_left) {
 				const uint8_t *source = out - distance;
 				if (distance >= length) {
-					memcpy (out, source, length);
+					copy_match_bytes (out, source, length);
 				} else if (distance == 1) {
 					memset (out, *source, length);
 				} else {
@@ -790,7 +808,7 @@ static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_cap
 				}
 				unsigned pos = (window_pos - back) & (window_size - 1);
 				if (length <= back && length <= window_size - pos) {
-					memcpy (out, state->window + pos, length);
+					copy_match_bytes (out, state->window + pos, length);
 				} else {
 					copy_earlier_match (state, strm->next_out, out, back, distance, length);
 				}

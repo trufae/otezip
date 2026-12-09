@@ -11,6 +11,20 @@
  * buffered after the final input byte was loaded. */
 static const uint8_t six_ff[] = { 0xfb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01 };
 
+static int test_short_match_copies(void) {
+	static const uint8_t source[] = "abcdefghijklmnopqrstuvwxyz";
+	uint8_t output[sizeof (source)];
+	for (unsigned length = 3; length <= 16; length++) {
+		memset (output, 0, sizeof (output));
+		copy_match_bytes (output + 1, source + 1, length);
+		if (memcmp (output + 1, source + 1, length) != 0 || output[0] || output[length + 1]) {
+			fprintf (stderr, "FAIL: exact-width copy of %u bytes\n", length);
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static int test_fast_lookahead(void) {
 	enum { pattern_size = 4096 };
 	uint8_t data[3 * pattern_size], encoded[2 * sizeof (data)], decoded[sizeof (data) + 1];
@@ -94,5 +108,5 @@ int main(void) {
 		printf ("FAIL: stream ending in buffered bits (ret=%d len=%zu)\n", ret, len);
 		return 1;
 	}
-	return test_fast_lookahead ();
+	return test_short_match_copies () || test_fast_lookahead ();
 }
