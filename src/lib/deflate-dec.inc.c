@@ -166,19 +166,43 @@ static inline int decode_symbol(z_stream *strm, inflate_state *state, const infl
 	return have < 15? Z_BUF_ERROR: Z_DATA_ERROR;
 }
 
+typedef struct {
+	const uint8_t *next_in;
+	uInt avail_in;
+	uLong total_in;
+	uint32_t buffer;
+	uint32_t bits;
+} inflate_position;
+
+static inline inflate_position save_position(const z_stream *strm, const inflate_state *state) {
+	inflate_position pos = {
+		strm->next_in, strm->avail_in, strm->total_in, state->bit_buffer, state->bits_in_buffer
+	};
+	return pos;
+}
+
+static int need_input(z_stream *strm, inflate_state *state, inflate_position pos, int flush) {
+	strm->next_in = pos.next_in;
+	strm->avail_in = pos.avail_in;
+	strm->total_in = pos.total_in;
+	state->bit_buffer = pos.buffer;
+	state->bits_in_buffer = pos.bits;
+	return flush == Z_FINISH? Z_DATA_ERROR: Z_BUF_ERROR;
+}
+
 /* Read dynamic Huffman tables */
 static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 	/* Read number of literal/length codes */
 	int hlit = get_bits (strm, state, 5);
 	if (hlit < 0) {
-		return Z_DATA_ERROR;
+		return Z_BUF_ERROR;
 	}
 	hlit += 257; /* 257-288 codes, only 286 are valid */
 
 	/* Read number of distance codes */
 	int hdist = get_bits (strm, state, 5);
 	if (hdist < 0) {
-		return Z_DATA_ERROR;
+		return Z_BUF_ERROR;
 	}
 	hdist += 1; /* 1-32 codes */
 	if (hlit > 286 || hdist > 30) {
@@ -188,7 +212,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 	/* Read number of code length codes */
 	int hclen = get_bits (strm, state, 4);
 	if (hclen < 0) {
-		return Z_DATA_ERROR;
+		return Z_BUF_ERROR;
 	}
 	hclen += 4; /* 4-19 codes */
 
@@ -201,7 +225,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 	for (int i = 0; i < hclen; i++) {
 		int len = get_bits (strm, state, 3);
 		if (len < 0) {
-			return Z_DATA_ERROR;
+			return Z_BUF_ERROR;
 		}
 		cl_lengths[cl_order[i]] = len;
 	}
@@ -219,7 +243,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 	while (index < hlit + hdist && index < LL_LENGTHS_MAX) {
 		int code = decode_symbol (strm, state, &cl_table);
 		if (code < 0) {
-			return Z_DATA_ERROR;
+			return code;
 		}
 
 		/* Process code */
@@ -239,7 +263,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 				repeat_value = ll_lengths[index - 1];
 				repeat_count = get_bits (strm, state, 2);
 				if (repeat_count < 0) {
-					return Z_DATA_ERROR;
+					return Z_BUF_ERROR;
 				}
 				repeat_count += 3;
 				break;
@@ -248,7 +272,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 				repeat_value = 0;
 				repeat_count = get_bits (strm, state, 3);
 				if (repeat_count < 0) {
-					return Z_DATA_ERROR;
+					return Z_BUF_ERROR;
 				}
 				repeat_count += 3;
 				break;
@@ -257,7 +281,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 				repeat_value = 0;
 				repeat_count = get_bits (strm, state, 7);
 				if (repeat_count < 0) {
-					return Z_DATA_ERROR;
+					return Z_BUF_ERROR;
 				}
 				repeat_count += 11;
 				break;
@@ -293,14 +317,11 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 
 /* Read a stored block header; its data is copied by copy_stored_data */
 static int read_stored_header(z_stream *strm, inflate_state *state) {
-	/* Skip any remaining bits in current byte */
+	if (strm->avail_in < 4) {
+		return Z_BUF_ERROR;
+	}
 	state->bits_in_buffer = 0;
 	state->bit_buffer = 0;
-
-	/* Read length and negated length */
-	if (strm->avail_in < 4) {
-		return Z_DATA_ERROR; /* Not enough input */
-	}
 	uint16_t len = strm->next_in[0] | (strm->next_in[1] << 8);
 	uint16_t nlen = strm->next_in[2] | (strm->next_in[3] << 8);
 	strm->next_in += 4;
@@ -667,21 +688,16 @@ int otezip_inflate(z_stream *strm, int flush) {
 	while (strm->avail_in > 0 || state->bits_in_buffer > 0) {
 		/* Process based on current state */
 		switch (state->state) {
-		case 0: /* Block header */
-			/* Read block header */
-			state->final_block = get_bits (strm, state, 1);
-			if (state->final_block < 0) {
-				return Z_DATA_ERROR;
+			case 0: { /* Block header */
+			int header = get_bits (strm, state, 3);
+			if (header < 0) {
+				return flush == Z_FINISH? Z_DATA_ERROR: Z_BUF_ERROR;
 			}
-			/* Get block type */
-			state->btype = (block_type)get_bits (strm, state, 2);
-			if (state->btype < 0) {
-				return Z_DATA_ERROR;
-			}
-
-			/* Move to block data state */
+			state->final_block = header & 1;
+			state->btype = (block_type)(header >> 1);
 			state->state = 1;
 			break;
+		}
 
 		case 1: /* Block data */
 			/* Process based on block type */
@@ -702,14 +718,18 @@ int otezip_inflate(z_stream *strm, int flush) {
 				state->state = 2;
 				break;
 
-			case BLOCK_DYNAMIC:
-				/* Read dynamic Huffman tables */
-				if (read_dynamic_huffman (strm, state) != Z_OK) {
-					return Z_DATA_ERROR;
+				case BLOCK_DYNAMIC: {
+				inflate_position pos = save_position (strm, state);
+				ret = read_dynamic_huffman (strm, state);
+				if (ret == Z_BUF_ERROR) {
+					return need_input (strm, state, pos, flush);
 				}
-				/* Go to process literals state */
+				if (ret != Z_OK) {
+					return ret;
+				}
 				state->state = 2;
 				break;
+			}
 
 			case BLOCK_INVALID:
 				return Z_DATA_ERROR;
@@ -718,9 +738,10 @@ int otezip_inflate(z_stream *strm, int flush) {
 
 		case 2: /* Process literals/lengths */
 			{
+				inflate_position pos = save_position (strm, state);
 				int code = decode_symbol (strm, state, &state->literals);
 				if (code < 0) {
-					return Z_DATA_ERROR;
+					return code == Z_BUF_ERROR? need_input (strm, state, pos, flush): code;
 				}
 
 				/* Process the code */
@@ -758,14 +779,14 @@ int otezip_inflate(z_stream *strm, int flush) {
 					if (extra_bits > 0) {
 						int extra = get_bits (strm, state, extra_bits);
 						if (extra < 0) {
-							return Z_DATA_ERROR;
+							return need_input (strm, state, pos, flush);
 						}
 						length += extra;
 					}
 
 					int distance_code = decode_symbol (strm, state, &state->distances);
 					if (distance_code < 0) {
-						return Z_DATA_ERROR;
+						return distance_code == Z_BUF_ERROR? need_input (strm, state, pos, flush): distance_code;
 					}
 					if (distance_code > 29) {
 						return Z_DATA_ERROR; /* Distance codes 30-31 are reserved */
@@ -784,7 +805,7 @@ int otezip_inflate(z_stream *strm, int flush) {
 					if (dist_extra_bits > 0) {
 						int extra = get_bits (strm, state, dist_extra_bits);
 						if (extra < 0) {
-							return Z_DATA_ERROR;
+							return need_input (strm, state, pos, flush);
 						}
 						distance += extra;
 					}
@@ -813,7 +834,7 @@ int otezip_inflate(z_stream *strm, int flush) {
 			} else if (strm->avail_out == 0) {
 				return Z_OK; /* Need more output space */
 			} else {
-				return Z_DATA_ERROR; /* Input ends inside the block */
+				return flush == Z_FINISH? Z_DATA_ERROR: Z_BUF_ERROR;
 			}
 			break;
 

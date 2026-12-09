@@ -23,6 +23,7 @@
 #include <limits.h>
 #include <string.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <time.h>
 #include <sys/stat.h>
 
@@ -218,6 +219,34 @@ static int otezip_read_at(const otezip_input *input, uint64_t offset, void *dst,
 		return -1;
 	}
 	return fread (dst, 1, n, input->fp) == n? 0: -1;
+}
+
+static int otezip_read_payload(const otezip_input *input, uint64_t offset, void *dst, size_t n) {
+#if defined(_WIN32) || defined(__wasi__)
+	return otezip_read_at (input, offset, dst, n);
+#else
+	if (input->source) {
+		return otezip_read_at (input, offset, dst, n);
+	}
+	if (offset > input->size || n > input->size - offset) {
+		return -1;
+	}
+	uint8_t *p = (uint8_t *)dst;
+	while (n) {
+		size_t want = n > 1024u * 1024u? 1024u * 1024u: n;
+		ssize_t got = pread (fileno (input->fp), p, want, (off_t)offset);
+		if (got < 0 && errno == EINTR) {
+			continue;
+		}
+		if (got <= 0) {
+			return -1;
+		}
+		p += got;
+		offset += (uint64_t)got;
+		n -= (size_t)got;
+	}
+	return 0;
+#endif
 }
 
 /* Locate a single-disk ZIP32 EOCD and require its comment to end at EOF. */
@@ -622,8 +651,7 @@ static uint32_t otezip_compress_with(const otezip_codec *c, const uint8_t *in, s
 	return size;
 }
 
-/* Validate entry e and read its compressed data into *out (caller frees) */
-static int otezip_read_compressed(zip_t *za, const struct otezip_entry *e, uint8_t **out) {
+static int otezip_entry_within_limits(const struct otezip_entry *e) {
 	/* Protect against zipbombs: require that expected uncompressed size from
 	 * the central directory is within a reasonable bound relative to the
 	 * compressed size. If the entry claims a huge expansion, fail unless the
@@ -636,10 +664,15 @@ static int otezip_read_compressed(zip_t *za, const struct otezip_entry *e, uint8
 		if ((uint64_t)e->uncomp_size > allowed) {
 			/* suspiciously large uncompressed size */
 			fprintf (stderr, "mzip: entry '%s' claims huge uncompressed size (%u), rejecting to avoid zipbomb\n", e->name? e->name: "<unknown>", e->uncomp_size);
-			return -1;
+			return 0;
 		}
 	}
 
+	return 1;
+}
+
+/* Validate entry e and read its compressed data into *out (caller frees) */
+static int otezip_read_compressed(zip_t *za, const struct otezip_entry *e, uint8_t **out) {
 	/* read compressed data */
 	uint8_t *cbuf = (uint8_t *)calloc (e->comp_size ? e->comp_size : 1, 1);
 	if (!cbuf) {
@@ -1137,12 +1170,17 @@ zip_int64_t zip_name_locate(zip_t *za, const char *fname, zip_flags_t flags) {
 	return -1;
 }
 
-/* Streaming state of an open entry: the compressed data stays in memory
- * (bounded by the archive size) and is decoded on demand by zip_fread. */
+/* Each stream owns its input reference and its own read position. */
+#define OTEZIP_INPUT_CHUNK 65536u
+#define OTEZIP_INPUT_REFILL 1024u
 typedef struct {
 	const otezip_codec *codec; /* NULL for STORE */
+	otezip_input *input;
 	uint8_t *cbuf;
 	z_stream strm;
+	uint64_t next_offset;
+	uint32_t input_left;
+	uint32_t capacity;
 	uint32_t crc;
 	uint32_t expected_crc;
 	int ended; /* decoder reported the end of the stream */
@@ -1154,7 +1192,42 @@ static void otezip_stream_free(otezip_stream *st) {
 		st->codec->dec_end (&st->strm);
 	}
 	free (st->cbuf);
+	otezip_input_close (st->input);
 	free (st);
+}
+
+static int otezip_stream_decode(otezip_stream *st) {
+	z_stream *strm = &st->strm;
+	for (;;) {
+		if (st->input_left && strm->avail_in < OTEZIP_INPUT_REFILL) {
+			uint32_t space = st->capacity - strm->avail_in;
+			uint32_t n = st->input_left < space? st->input_left: space;
+			if (strm->avail_in && strm->next_in != st->cbuf) {
+				memmove (st->cbuf, strm->next_in, strm->avail_in);
+			}
+			if (otezip_read_payload (st->input, st->next_offset, st->cbuf + strm->avail_in, n) != 0) {
+				return Z_ERRNO;
+			}
+			strm->next_in = st->cbuf;
+			strm->avail_in += n;
+			st->next_offset += n;
+			st->input_left -= n;
+		}
+
+		uLong before = strm->total_in;
+		uLong written = strm->total_out;
+		int ret = st->codec->dec (strm, st->input_left? Z_NO_FLUSH: Z_FINISH);
+		if (ret == Z_STREAM_END) {
+			return st->input_left || strm->avail_in? Z_DATA_ERROR: Z_STREAM_END;
+		}
+		if ((ret != Z_OK && ret != Z_BUF_ERROR) || !strm->avail_out || !st->input_left) {
+			return ret;
+		}
+		if (strm->avail_in >= OTEZIP_INPUT_REFILL ||
+			(strm->total_in == before && strm->total_out == written && strm->avail_in == st->capacity)) {
+			return Z_DATA_ERROR;
+		}
+	}
 }
 
 /* Once all declared bytes were produced, require the stream to end exactly
@@ -1164,7 +1237,7 @@ static int otezip_stream_finish(otezip_stream *st) {
 		uint8_t extra;
 		st->strm.next_out = &extra;
 		st->strm.avail_out = 1;
-		int ret = st->codec->dec (&st->strm, Z_FINISH);
+		int ret = otezip_stream_decode (st);
 		if (ret != Z_STREAM_END || st->strm.avail_out != 1) {
 			return -1; /* more data than declared, or a corrupt stream */
 		}
@@ -1181,6 +1254,9 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 		return NULL;
 	}
 	struct otezip_entry *e = &za->entries[index];
+	if (!otezip_entry_within_limits (e)) {
+		return NULL;
+	}
 	const otezip_codec *codec = otezip_codec_find (e->method);
 	zip_file_t *zf = (zip_file_t *)calloc (1, sizeof (zip_file_t));
 	if (!zf) {
@@ -1195,19 +1271,21 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 		}
 		return zf;
 	}
-	otezip_stream *st = (otezip_stream *)calloc (1, sizeof (otezip_stream));
-	if (!st || otezip_read_compressed (za, e, &st->cbuf) != 0) {
-		free (st);
+	otezip_stream *st = (otezip_stream *)calloc (1, sizeof (*st));
+	if (!st) {
 		free (zf);
 		return NULL;
 	}
+	st->input = za->input;
+	st->input->refs++;
 	st->expected_crc = e->crc32;
-	if (e->method != OTEZIP_METHOD_STORE) {
-		st->strm.next_in = st->cbuf;
-		st->strm.avail_in = e->comp_size;
-		if (codec->dec_init (&st->strm) != Z_OK) {
-			free (st->cbuf);
-			free (st);
+	st->next_offset = e->data_ofs;
+	if (codec) {
+		st->input_left = e->comp_size;
+		st->capacity = e->comp_size < OTEZIP_INPUT_CHUNK? e->comp_size: OTEZIP_INPUT_CHUNK;
+		st->cbuf = (uint8_t *)malloc (st->capacity? st->capacity: 1u);
+		if (!st->cbuf || codec->dec_init (&st->strm) != Z_OK) {
+			otezip_stream_free (st);
 			free (zf);
 			return NULL;
 		}
@@ -1253,11 +1331,14 @@ static zip_int64_t otezip_stream_read(zip_file_t *zf, uint8_t *buf, zip_uint64_t
 	}
 	zip_uint64_t got = nbytes;
 	if (!st->codec) {
-		memcpy (buf, st->cbuf + zf->pos, (size_t)nbytes);
+		if (otezip_read_payload (st->input, st->next_offset + zf->pos, buf, (size_t)nbytes) != 0) {
+			st->failed = 1;
+			return -1;
+		}
 	} else {
 		st->strm.next_out = buf;
 		st->strm.avail_out = (uInt)nbytes;
-		int ret = st->codec->dec (&st->strm, Z_FINISH);
+		int ret = otezip_stream_decode (st);
 		got = nbytes - st->strm.avail_out;
 		if (ret == Z_STREAM_END) {
 			st->ended = 1;
