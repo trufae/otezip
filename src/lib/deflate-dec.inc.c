@@ -696,7 +696,7 @@ static int do_copy_from_window(z_stream *strm, inflate_state *state, int length,
 }
 
 #define INFLATE_MAX_MATCH 258u
-#define INFLATE_FAST_BITS 40u
+#define INFLATE_FAST_BITS (2u * INFLATE_ROOT_BITS + 5u + 13u)
 
 /* The window contains output up to batch_start. Seed the match from the
  * window, the bytes emitted in this batch, or both. */
@@ -758,7 +758,9 @@ static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_cap
 #endif
 			unsigned bytes = (63 - bits) / 8;
 			unsigned more = bytes * 8;
-			hold |= (word & ((UINT64_C (1) << more) - 1)) << bits;
+			/* Count only the input bytes we advance past. Any lookahead
+			 * above those bits is read again at the next refill. */
+			hold |= word << bits;
 			bits += more;
 			in += bytes;
 			input_left -= bytes;
