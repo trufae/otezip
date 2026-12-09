@@ -11,6 +11,57 @@
  * buffered after the final input byte was loaded. */
 static const uint8_t six_ff[] = { 0xfb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01 };
 
+static int test_fast_lookahead(void) {
+	uint8_t data[2048], encoded[4096], decoded[sizeof (data) + 1];
+	for (size_t i = 0; i < sizeof (data); i++) {
+		data[i] = (uint8_t)((i / 17) % 13);
+	}
+	z_stream strm = { 0 };
+	if (deflateInit2 (&strm, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+		return 1;
+	}
+	strm.next_in = data;
+	strm.avail_in = sizeof (data);
+	strm.next_out = encoded;
+	strm.avail_out = sizeof (encoded) - 8;
+	int ret = deflate (&strm, Z_FINISH);
+	size_t encoded_size = strm.total_out;
+	deflateEnd (&strm);
+	if (ret != Z_STREAM_END) {
+		return 1;
+	}
+	memset (encoded + encoded_size, 0xa5, 8);
+
+	static const unsigned chunks[] = { 257, 258, 259, sizeof (decoded) };
+	for (size_t i = 0; i < sizeof (chunks) / sizeof (chunks[0]); i++) {
+		memset (&strm, 0, sizeof (strm));
+		if (inflateInit2 (&strm, -MAX_WBITS) != Z_OK) {
+			return 1;
+		}
+		strm.next_in = encoded;
+		strm.avail_in = (uInt)encoded_size + 8;
+		do {
+			unsigned left = (unsigned)(sizeof (decoded) - strm.total_out);
+			strm.next_out = decoded + strm.total_out;
+			strm.avail_out = left < chunks[i]? left: chunks[i];
+			uLong before = strm.total_out;
+			ret = inflate (&strm, Z_FINISH);
+			if (ret != Z_STREAM_END && strm.total_out == before) {
+				break;
+			}
+		} while (ret == Z_OK && strm.total_out < sizeof (decoded));
+		int valid = ret == Z_STREAM_END && strm.total_out == sizeof (data) &&
+			strm.total_in == encoded_size && strm.avail_in == 8 &&
+			memcmp (data, decoded, sizeof (data)) == 0;
+		inflateEnd (&strm);
+		if (!valid) {
+			fprintf (stderr, "FAIL: DEFLATE lookahead with %u-byte output chunks\n", chunks[i]);
+			return 1;
+		}
+	}
+	return 0;
+}
+
 int main(void) {
 	uint8_t out[16];
 	z_stream strm = { 0 };
@@ -29,6 +80,5 @@ int main(void) {
 		printf ("FAIL: stream ending in buffered bits (ret=%d len=%zu)\n", ret, len);
 		return 1;
 	}
-	printf ("All deflate tail tests passed!\n");
-	return 0;
+	return test_fast_lookahead ();
 }

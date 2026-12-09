@@ -588,6 +588,30 @@ int otezip_inflateInit2(z_stream *strm, int windowBits) {
 	return Z_OK;
 }
 
+static const uint16_t length_base[] = {
+	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+};
+
+static const uint8_t length_extra[] = {
+	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+};
+
+static const uint16_t dist_base[] = {
+	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+};
+
+static const uint8_t dist_extra[] = {
+	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+};
+
+static inline void repeat_match(uint8_t *out, unsigned copied, unsigned size) {
+	while (copied < size) {
+		unsigned step = copied < size - copied? copied: size - copied;
+		memcpy (out + copied, out, step);
+		copied += step;
+	}
+}
+
 /* Helper to copy bytes from sliding window - handles partial copies */
 static int do_copy_from_window(z_stream *strm, inflate_state *state, int length, int distance) {
 	unsigned n = (unsigned)length < strm->avail_out? (unsigned)length: strm->avail_out;
@@ -603,11 +627,7 @@ static int do_copy_from_window(z_stream *strm, inflate_state *state, int length,
 		if (first < seed) {
 			memcpy (out + first, state->window, seed - first);
 		}
-		for (unsigned copied = seed; copied < n;) {
-			unsigned step = copied < n - copied? copied: n - copied;
-			memcpy (out + copied, out, step);
-			copied += step;
-		}
+		repeat_match (out, seed, n);
 		window_append (state, out, n);
 		strm->next_out += n;
 		strm->avail_out -= n;
@@ -627,7 +647,106 @@ static int do_copy_from_window(z_stream *strm, inflate_state *state, int length,
 	return Z_OK;
 }
 
+#define INFLATE_MAX_MATCH 258u
+#define INFLATE_FAST_BITS 40u
+
+/* A pair of root codes and their extra bits fit in 36 bits. Process only complete
+ * matches here. Long codes, prior-buffer history and stream boundaries go through
+ * the ordinary decoder. */
+static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_capacity) {
+	const uint8_t *in = strm->next_in;
+	unsigned input_left = strm->avail_in;
+	uint8_t *out = strm->next_out;
+	unsigned output_left = strm->avail_out;
+	uint64_t hold = state->bit_buffer;
+	unsigned bits = state->bits_in_buffer;
+	while (output_left >= INFLATE_MAX_MATCH) {
+		if (bits < INFLATE_FAST_BITS) {
+			if (input_left < sizeof (uint64_t)) {
+				break;
+			}
+			uint64_t word;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+			memcpy (&word, in, sizeof (word));
+#else
+			word = 0;
+			for (unsigned i = 0; i < sizeof (word); i++) {
+				word |= (uint64_t)in[i] << (8 * i);
+			}
+#endif
+			unsigned bytes = (63 - bits) / 8;
+			unsigned more = bytes * 8;
+			hold |= (word & ((UINT64_C (1) << more) - 1)) << bits;
+			bits += more;
+			in += bytes;
+			input_left -= bytes;
+		}
+
+		unsigned entry = state->literals.lookup[hold & (INFLATE_ROOT_SIZE - 1)];
+		unsigned used = entry & 15;
+		unsigned symbol = entry >> 4;
+		if (!used || symbol == 256 || symbol > 285) {
+			break;
+		}
+		if (symbol < 256) {
+			*out++ = (uint8_t)symbol;
+			output_left--;
+		} else {
+			unsigned length_index = symbol - 257;
+			unsigned extra = length_extra[length_index];
+			unsigned length = length_base[length_index] + ((hold >> used) & ((1u << extra) - 1));
+			used += extra;
+
+			entry = state->distances.lookup[(hold >> used) & (INFLATE_ROOT_SIZE - 1)];
+			unsigned distance_index = entry >> 4;
+			if (!entry || distance_index >= 30) {
+				break;
+			}
+			used += entry & 15;
+			extra = dist_extra[distance_index];
+			unsigned distance = dist_base[distance_index] + ((hold >> used) & ((1u << extra) - 1));
+			if (distance > call_capacity - output_left || distance > state->window_size) {
+				break;
+			}
+			used += extra;
+
+			if (distance >= length) {
+				memcpy (out, out - distance, length);
+			} else if (distance == 1) {
+				memset (out, out[-1], length);
+			} else {
+				memcpy (out, out - distance, distance);
+				repeat_match (out, distance, length);
+			}
+			out += length;
+			output_left -= length;
+		}
+		hold >>= used;
+		bits -= used;
+	}
+
+	unsigned produced = strm->avail_out - output_left;
+	if (produced) {
+		window_append (state, strm->next_out, produced);
+
+		/* Hand back whole lookahead bytes. Leave only the unconsumed bits
+		 * of the last consumed byte, including at a wrapper trailer. */
+		unsigned unread = bits / 8;
+		input_left += unread;
+		bits &= 7;
+		state->bits_in_buffer = bits;
+		state->bit_buffer = (uint32_t)hold & ((1u << bits) - 1);
+		strm->next_in = in - unread;
+		strm->total_in += strm->avail_in - input_left;
+		strm->avail_in = input_left;
+		strm->next_out = out;
+		strm->avail_out = output_left;
+		strm->total_out += produced;
+	}
+}
+
 static int inflate_blocks(z_stream *strm, inflate_state *state, int flush) {
+	unsigned call_capacity = strm->avail_out;
 	int ret = Z_OK;
 
 	/* Resume any pending literal first */
@@ -706,6 +825,9 @@ static int inflate_blocks(z_stream *strm, inflate_state *state, int flush) {
 
 		case 2: /* Process literals/lengths */
 			{
+				if (strm->avail_out >= INFLATE_MAX_MATCH && strm->avail_in >= sizeof (uint64_t)) {
+					inflate_fast (strm, state, call_capacity);
+				}
 				inflate_position pos = save_position (strm, state);
 				int code = decode_symbol (strm, state, &state->literals);
 				if (code < 0) {
@@ -732,14 +854,6 @@ static int inflate_blocks(z_stream *strm, inflate_state *state, int flush) {
 					}
 				} else if (code <= 285) {
 					/* Length code */
-					/* Determine base length and extra bits */
-					static const uint16_t length_base[] = {
-						3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
-					};
-					static const uint8_t length_extra[] = {
-						0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
-					};
-
 					int length_idx = code - 257;
 					int length = length_base[length_idx];
 					int extra_bits = length_extra[length_idx];
@@ -759,14 +873,6 @@ static int inflate_blocks(z_stream *strm, inflate_state *state, int flush) {
 					if (distance_code > 29) {
 						return Z_DATA_ERROR; /* Distance codes 30-31 are reserved */
 					}
-					/* Convert to actual distance */
-					static const uint16_t dist_base[] = {
-						1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
-					};
-					static const uint8_t dist_extra[] = {
-						0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
-					};
-
 					int distance = dist_base[distance_code];
 					int dist_extra_bits = dist_extra[distance_code];
 
