@@ -11,8 +11,14 @@ typedef enum {
 #define INFLATE_ROOT_BITS 9
 #define INFLATE_ROOT_SIZE (1u << INFLATE_ROOT_BITS)
 
+/* Root entries carry the code width and symbol. Match entries also carry
+ * their extra-bit count and base value in the upper 19 bits. */
+#define INFLATE_SYMBOL_MASK 511u
+#define INFLATE_EXTRA_SHIFT 13u
+#define INFLATE_BASE_SHIFT 17u
+
 typedef struct {
-	uint16_t lookup[INFLATE_ROOT_SIZE];
+	uint32_t lookup[INFLATE_ROOT_SIZE];
 	uint16_t first[16];
 	uint16_t base[16];
 	uint16_t count[16];
@@ -29,6 +35,7 @@ typedef struct {
 	/* Huffman tables */
 	inflate_table literals; /* Literal/length codes */
 	inflate_table distances; /* Distance codes */
+	int fixed_match_lookup;
 
 	/* Current state */
 	int state; /* Current state of processing */
@@ -98,7 +105,42 @@ static int get_bits(z_stream *strm, inflate_state *state, unsigned n) {
 	return value & ((1u << n) - 1);
 }
 
-static int build_huffman_tree(inflate_table *table, const uint8_t *lengths, int num_codes, int complete) {
+static const uint16_t length_base[] = {
+	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+};
+
+static const uint8_t length_extra[] = {
+	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+};
+
+static const uint16_t dist_base[] = {
+	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+};
+
+static const uint8_t dist_extra[] = {
+	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+};
+
+typedef enum {
+	INFLATE_CODE_LENGTHS,
+	INFLATE_LITERALS,
+	INFLATE_DISTANCES
+} inflate_alphabet;
+
+static inline uint32_t inflate_root_entry(unsigned symbol, unsigned bits, inflate_alphabet alphabet) {
+	uint32_t entry = (symbol << 4) | bits;
+	if (alphabet == INFLATE_LITERALS && symbol >= 257 && symbol <= 285) {
+		entry |= ((uint32_t)length_base[symbol - 257] << INFLATE_BASE_SHIFT) |
+			((uint32_t)length_extra[symbol - 257] << INFLATE_EXTRA_SHIFT);
+	} else if (alphabet == INFLATE_DISTANCES && symbol < 30) {
+		entry |= ((uint32_t)dist_base[symbol] << INFLATE_BASE_SHIFT) |
+			((uint32_t)dist_extra[symbol] << INFLATE_EXTRA_SHIFT);
+	}
+	return entry;
+}
+
+static int build_huffman_tree(inflate_table *table, const uint8_t *lengths, int num_codes,
+		int complete, inflate_alphabet alphabet) {
 	memset (table, 0, sizeof (*table));
 	unsigned max_length = 0;
 	for (int i = 0; i < num_codes; i++) {
@@ -139,8 +181,9 @@ static int build_huffman_tree(inflate_table *table, const uint8_t *lengths, int 
 			for (unsigned bit = 0; bit < len; bit++, code >>= 1) {
 				reversed = (reversed << 1) | (code & 1);
 			}
+			uint32_t entry = inflate_root_entry ((unsigned)symbol, len, alphabet);
 			for (unsigned i = reversed; i < INFLATE_ROOT_SIZE; i += 1u << len) {
-				table->lookup[i] = (uint16_t)((symbol << 4) | len);
+				table->lookup[i] = entry;
 			}
 		}
 	}
@@ -157,7 +200,7 @@ static inline int decode_symbol(z_stream *strm, inflate_state *state, const infl
 			return Z_BUF_ERROR;
 		}
 		drop_bits (strm, state, value, len);
-		return (int)(entry >> 4);
+		return (int)((entry >> 4) & INFLATE_SYMBOL_MASK);
 	}
 	value = peek_bits (strm, state, 15, &have);
 	unsigned code = 0;
@@ -238,7 +281,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 
 	/* Build code lengths Huffman tree */
 	inflate_table cl_table;
-	if (build_huffman_tree (&cl_table, cl_lengths, 19, 1) != Z_OK) {
+	if (build_huffman_tree (&cl_table, cl_lengths, 19, 1, INFLATE_CODE_LENGTHS) != Z_OK) {
 		return Z_DATA_ERROR;
 	}
 
@@ -309,12 +352,12 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 	}
 
 	/* Build literal/length Huffman tree */
-	if (!ll_lengths[256] || build_huffman_tree (&state->literals, ll_lengths, hlit, 0) != Z_OK) {
+	if (!ll_lengths[256] || build_huffman_tree (&state->literals, ll_lengths, hlit, 0, INFLATE_LITERALS) != Z_OK) {
 		return Z_DATA_ERROR;
 	}
 
 	/* Build distance Huffman tree */
-	if (build_huffman_tree (&state->distances, ll_lengths + hlit, hdist, 0) != Z_OK) {
+	if (build_huffman_tree (&state->distances, ll_lengths + hlit, hdist, 0, INFLATE_DISTANCES) != Z_OK) {
 		return Z_DATA_ERROR;
 	}
 
@@ -409,8 +452,8 @@ static void init_fixed_huffman(inflate_state *state) {
 			symbol = 144 + code - 400;
 			bits = 9;
 		}
-		state->literals.lookup[index] = (uint16_t)((symbol << 4) | bits);
-		state->distances.lookup[index] = (uint16_t)(((code >> 4) << 4) | 5);
+		state->literals.lookup[index] = (symbol << 4) | bits;
+		state->distances.lookup[index] = ((code >> 4) << 4) | 5;
 		/* Increment the index starting with its most significant bit. */
 		unsigned bit = INFLATE_ROOT_SIZE >> 1;
 		while (index & bit) {
@@ -419,6 +462,19 @@ static void init_fixed_huffman(inflate_state *state) {
 		}
 		index ^= bit;
 	}
+	state->fixed_match_lookup = 0;
+}
+
+/* Small reads never use the wide decoder. Add fixed-code match metadata
+ * only when a read has enough space to use that decoder. */
+static void pack_fixed_matches(inflate_state *state) {
+	for (unsigned i = 0; i < INFLATE_ROOT_SIZE; i++) {
+		uint32_t literal = state->literals.lookup[i];
+		uint32_t distance = state->distances.lookup[i];
+		state->literals.lookup[i] = inflate_root_entry (literal >> 4, literal & 15, INFLATE_LITERALS);
+		state->distances.lookup[i] = inflate_root_entry (distance >> 4, distance & 15, INFLATE_DISTANCES);
+	}
+	state->fixed_match_lookup = 1;
 }
 
 /* ----------- Main decoder API functions ----------- */
@@ -592,22 +648,6 @@ int otezip_inflateInit2(z_stream *strm, int windowBits) {
 	return Z_OK;
 }
 
-static const uint16_t length_base[] = {
-	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
-};
-
-static const uint8_t length_extra[] = {
-	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
-};
-
-static const uint16_t dist_base[] = {
-	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
-};
-
-static const uint8_t dist_extra[] = {
-	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
-};
-
 static inline void repeat_match(uint8_t *out, unsigned copied, unsigned size) {
 	while (copied < size) {
 		unsigned step = copied < size - copied? copied: size - copied;
@@ -688,7 +728,7 @@ static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_cap
 
 		unsigned entry = state->literals.lookup[hold & (INFLATE_ROOT_SIZE - 1)];
 		unsigned used = entry & 15;
-		unsigned symbol = entry >> 4;
+		unsigned symbol = (entry >> 4) & INFLATE_SYMBOL_MASK;
 		if (!used || symbol == 256 || symbol > 285) {
 			break;
 		}
@@ -696,19 +736,18 @@ static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_cap
 			*out++ = (uint8_t)symbol;
 			output_left--;
 		} else {
-			unsigned length_index = symbol - 257;
-			unsigned extra = length_extra[length_index];
-			unsigned length = length_base[length_index] + ((hold >> used) & ((1u << extra) - 1));
+			unsigned extra = (entry >> INFLATE_EXTRA_SHIFT) & 15;
+			unsigned length = (entry >> INFLATE_BASE_SHIFT) + ((hold >> used) & ((1u << extra) - 1));
 			used += extra;
 
 			entry = state->distances.lookup[(hold >> used) & (INFLATE_ROOT_SIZE - 1)];
-			unsigned distance_index = entry >> 4;
-			if (!entry || distance_index >= 30) {
+			unsigned base = entry >> INFLATE_BASE_SHIFT;
+			if (!base) {
 				break;
 			}
 			used += entry & 15;
-			extra = dist_extra[distance_index];
-			unsigned distance = dist_base[distance_index] + ((hold >> used) & ((1u << extra) - 1));
+			extra = (entry >> INFLATE_EXTRA_SHIFT) & 15;
+			unsigned distance = base + ((hold >> used) & ((1u << extra) - 1));
 			if (distance > call_capacity - output_left || distance > state->window_size) {
 				break;
 			}
@@ -830,6 +869,9 @@ static int inflate_blocks(z_stream *strm, inflate_state *state, int flush) {
 		case 2: /* Process literals/lengths */
 			{
 				if (strm->avail_out >= INFLATE_MAX_MATCH && strm->avail_in >= sizeof (uint64_t)) {
+					if (state->btype == BLOCK_FIXED && !state->fixed_match_lookup) {
+						pack_fixed_matches (state);
+					}
 					inflate_fast (strm, state, call_capacity);
 				}
 				inflate_position pos = save_position (strm, state);

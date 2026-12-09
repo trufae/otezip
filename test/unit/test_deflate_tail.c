@@ -32,7 +32,8 @@ static int test_fast_lookahead(void) {
 	}
 	memset (encoded + encoded_size, 0xa5, 8);
 
-	static const unsigned chunks[] = { 257, 258, 259, sizeof (decoded) };
+	/* Zero selects a small initial read followed by a large read. */
+	static const unsigned chunks[] = { 257, 258, 259, sizeof (decoded), 0 };
 	for (size_t i = 0; i < sizeof (chunks) / sizeof (chunks[0]); i++) {
 		memset (&strm, 0, sizeof (strm));
 		if (inflateInit2 (&strm, -MAX_WBITS) != Z_OK) {
@@ -42,8 +43,12 @@ static int test_fast_lookahead(void) {
 		strm.avail_in = (uInt)encoded_size + 8;
 		do {
 			unsigned left = (unsigned)(sizeof (decoded) - strm.total_out);
+			unsigned chunk = chunks[i];
+			if (!chunk) {
+				chunk = strm.total_out? sizeof (decoded): 257;
+			}
 			strm.next_out = decoded + strm.total_out;
-			strm.avail_out = left < chunks[i]? left: chunks[i];
+			strm.avail_out = left < chunk? left: chunk;
 			uLong before = strm.total_out;
 			ret = inflate (&strm, Z_FINISH);
 			if (ret != Z_STREAM_END && strm.total_out == before) {
