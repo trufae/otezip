@@ -94,7 +94,7 @@ static int get_bits(z_stream *strm, inflate_state *state, int n) {
 }
 
 /* Build Huffman tree from code lengths */
-static int build_huffman_tree(huffman_table *table, const uint8_t *lengths, int num_codes) {
+static int build_huffman_tree(huffman_table *table, const uint8_t *lengths, int num_codes, int complete) {
 	/* Count the number of codes for each code length */
 	uint16_t bl_count[16] = { 0 };
 	int max_length = 0;
@@ -111,9 +111,17 @@ static int build_huffman_tree(huffman_table *table, const uint8_t *lengths, int 
 	/* Find the numerical value of the smallest code for each code length */
 	uint16_t next_code[16] = { 0 };
 	uint16_t code = 0;
+	int left = 1;
 	for (int bits = 1; bits <= 15; bits++) {
+		left = (left << 1) - bl_count[bits];
+		if (left < 0) {
+			return Z_DATA_ERROR;
+		}
 		code = (code + bl_count[bits - 1]) << 1;
 		next_code[bits] = code;
+	}
+	if (left && (complete || max_length > 1)) {
+		return Z_DATA_ERROR;
 	}
 
 	/* Assign codes to symbols */
@@ -171,7 +179,7 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 
 	/* Build code lengths Huffman tree */
 	huffman_table cl_table;
-	if (build_huffman_tree (&cl_table, cl_lengths, 19) != Z_OK) {
+	if (build_huffman_tree (&cl_table, cl_lengths, 19, 1) != Z_OK) {
 		return Z_DATA_ERROR;
 	}
 
@@ -267,12 +275,12 @@ static int read_dynamic_huffman(z_stream *strm, inflate_state *state) {
 	}
 
 	/* Build literal/length Huffman tree */
-	if (build_huffman_tree (&state->literals, ll_lengths, hlit) != Z_OK) {
+	if (!ll_lengths[256] || build_huffman_tree (&state->literals, ll_lengths, hlit, 0) != Z_OK) {
 		return Z_DATA_ERROR;
 	}
 
 	/* Build distance Huffman tree */
-	if (build_huffman_tree (&state->distances, ll_lengths + hlit, hdist) != Z_OK) {
+	if (build_huffman_tree (&state->distances, ll_lengths + hlit, hdist, 0) != Z_OK) {
 		return Z_DATA_ERROR;
 	}
 
@@ -346,14 +354,14 @@ static void init_fixed_huffman(inflate_state *state) {
 	}
 
 	/* Build the Huffman table using canonical code assignment */
-	build_huffman_tree (&state->literals, lengths, 288);
+	build_huffman_tree (&state->literals, lengths, 288, 1);
 
 	/* Fixed distance code lengths: all 5 bits */
 	uint8_t dist_lengths[32];
 	for (int i = 0; i < 32; i++) {
 		dist_lengths[i] = 5;
 	}
-	build_huffman_tree (&state->distances, dist_lengths, 32);
+	build_huffman_tree (&state->distances, dist_lengths, 32, 1);
 }
 
 /* ----------- Main decoder API functions ----------- */

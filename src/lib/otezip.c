@@ -581,7 +581,7 @@ static int otezip_decompress(const otezip_codec *c, const uint8_t *in, uint32_t 
 	}
 	int ret = c->dec (&strm, Z_FINISH);
 	c->dec_end (&strm);
-	return (ret == Z_STREAM_END && strm.total_out == out_size)? 0: -1;
+	return (ret == Z_STREAM_END && strm.total_out == out_size && strm.avail_in == 0)? 0: -1;
 }
 
 /* Compress with codec c. Returns the compressed size and sets *out, or 0 if
@@ -1168,6 +1168,9 @@ static int otezip_stream_finish(otezip_stream *st) {
 		if (ret != Z_STREAM_END || st->strm.avail_out != 1) {
 			return -1; /* more data than declared, or a corrupt stream */
 		}
+	}
+	if (st->codec && st->strm.avail_in != 0) {
+		return -1;
 	}
 	return otezip_check_crc (st->expected_crc, st->crc);
 }
