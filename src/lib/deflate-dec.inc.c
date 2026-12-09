@@ -656,21 +656,25 @@ static inline void repeat_match(uint8_t *out, unsigned copied, unsigned size) {
 	}
 }
 
+static inline void copy_history(const inflate_state *state, uint8_t *out, unsigned back, unsigned size) {
+	unsigned pos = (state->window_pos - back) & (state->window_size - 1);
+	unsigned first = state->window_size - pos;
+	if (first > size) {
+		first = size;
+	}
+	memcpy (out, state->window + pos, first);
+	if (first < size) {
+		memcpy (out + first, state->window, size - first);
+	}
+}
+
 /* Helper to copy bytes from sliding window - handles partial copies */
 static int do_copy_from_window(z_stream *strm, inflate_state *state, int length, int distance) {
 	unsigned n = (unsigned)length < strm->avail_out? (unsigned)length: strm->avail_out;
 	if (n) {
 		uint8_t *out = strm->next_out;
 		unsigned seed = (unsigned)distance < n? (unsigned)distance: n;
-		unsigned pos = (state->window_pos - (unsigned)distance) & (state->window_size - 1);
-		unsigned first = state->window_size - pos;
-		if (first > seed) {
-			first = seed;
-		}
-		memcpy (out, state->window + pos, first);
-		if (first < seed) {
-			memcpy (out + first, state->window, seed - first);
-		}
+		copy_history (state, out, (unsigned)distance, seed);
 		repeat_match (out, seed, n);
 		window_append (state, out, n);
 		strm->next_out += n;
@@ -694,9 +698,26 @@ static int do_copy_from_window(z_stream *strm, inflate_state *state, int length,
 #define INFLATE_MAX_MATCH 258u
 #define INFLATE_FAST_BITS 40u
 
+/* The window contains output up to batch_start. Seed the match from the
+ * window, the bytes emitted in this batch, or both. */
+static int copy_earlier_match(const inflate_state *state, const uint8_t *batch_start,
+		uint8_t *out, unsigned batch_used, unsigned distance, unsigned length) {
+	unsigned back = distance - batch_used;
+	if (back > state->window_have) {
+		return -1;
+	}
+	unsigned seed = distance < length? distance: length;
+	unsigned from_window = back < seed? back: seed;
+	copy_history (state, out, back, from_window);
+	if (seed > from_window) {
+		memcpy (out + from_window, batch_start, seed - from_window);
+	}
+	repeat_match (out, seed, length);
+	return 0;
+}
+
 /* A pair of root codes and their extra bits fit in 36 bits. Process only complete
- * matches here. Long codes, prior-buffer history and stream boundaries go through
- * the ordinary decoder. */
+ * matches here. Long codes and stream boundaries go through the ordinary decoder. */
 static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_capacity) {
 	const uint8_t *in = strm->next_in;
 	unsigned input_left = strm->avail_in;
@@ -748,12 +769,14 @@ static void inflate_fast(z_stream *strm, inflate_state *state, unsigned call_cap
 			used += entry & 15;
 			extra = (entry >> INFLATE_EXTRA_SHIFT) & 15;
 			unsigned distance = base + ((hold >> used) & ((1u << extra) - 1));
-			if (distance > call_capacity - output_left || distance > state->window_size) {
-				break;
-			}
 			used += extra;
 
-			if (distance >= length) {
+			if (distance > call_capacity - output_left || distance > state->window_size) {
+				if (distance > state->window_size || copy_earlier_match (state, strm->next_out,
+					out, strm->avail_out - output_left, distance, length) != 0) {
+					break;
+				}
+			} else if (distance >= length) {
 				memcpy (out, out - distance, length);
 			} else if (distance == 1) {
 				memset (out, out[-1], length);
