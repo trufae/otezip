@@ -27,20 +27,6 @@
 #include <errno.h>
 #include <fcntl.h>
 
-/* O_NOFOLLOW guards overwrites against symlink swaps; only Windows lacks it */
-#ifndef O_NOFOLLOW
-#if defined(_WIN32) || defined(_WIN64)
-#define O_NOFOLLOW 0
-#else
-#error "O_NOFOLLOW is required to extract safely"
-#endif
-#endif
-
-/* O_NONBLOCK keeps a forced overwrite from blocking on a FIFO; Windows has none */
-#ifndef O_NONBLOCK
-#define O_NONBLOCK 0
-#endif
-
 /* Ensure O_BINARY is available for binary-safe extraction on Windows. */
 #ifndef O_BINARY
 #ifdef _O_BINARY
@@ -65,23 +51,7 @@
 /* Force overwrite flag (set via -f / --force) */
 static int g_force = 0;
 
-/* Platform compatibility wrappers
- * - mingw/msvc provide mkdir (const char*)/_mkdir and no lstat/S_ISLNK by default.
- * - Provide small wrappers/macros so the rest of the code can use portable names. */
-#if defined(_WIN32) || defined(_WIN64)
-#define OTEZIP_MKDIR(path, mode) _mkdir (path)
-#define OTEZIP_LSTAT(path, buf) stat((path),(buf))
-#ifndef OTEZIP_FCHMOD
-/* On Windows (MinGW/MSVC) there's no reliable fchmod that maps to POSIX
- * permissions. Setting unix-style permission bits isn't meaningful on NTFS in
- * the same way; failures are non-fatal in extraction code, so make this a
- * no-op that reports success. If a platform provides an fd-based fchmod,
- * callers can override OTEZIP_FCHMOD. */
-#define OTEZIP_FCHMOD(fd, mode) ((void)(fd), (void)(mode), 0)
-#endif
-#ifndef S_ISLNK
-#define S_ISLNK(mode) 0
-#endif
+#ifdef _WIN32
 #ifndef S_ISDIR
 #define S_ISDIR(mode) (((mode) & _S_IFMT) == _S_IFDIR)
 #endif
@@ -376,103 +346,237 @@ static int sanitize_extract_path(const char *name, char *out, size_t outlen) {
 	return 0;
 }
 
-/* Ensure parent directories exist and are not symlinks. Return 0 on success. */
-static int ensure_parent_dirs(const char *path) {
-	char tmp[PATH_MAX];
-	strncpy (tmp, path, sizeof (tmp));
-	tmp[sizeof (tmp) - 1] = '\0';
+typedef struct {
+#ifdef _WIN32
+	HANDLE dirs[PATH_MAX / 2 + 1];
+	size_t dir_count;
+	char stage[PATH_MAX];
+#else
+	int dir;
+	int staging_dir;
+	char stage[64];
+#endif
+	const char *leaf;
+} extract_target;
 
-	size_t len = strlen (tmp);
-	for (size_t i = 0; i < len; ++i) {
-		if (tmp[i] == '/') {
-			tmp[i] = '\0';
-			struct stat st;
-			if (OTEZIP_LSTAT (tmp, &st) == 0) {
-				/* If the path exists, reject symlinks when policy says so */
-				if (S_ISLNK (st.st_mode) && !follow_symlinks ()) {
-					tmp[i] = '/';
-					return -1;
-				}
-				if (!S_ISDIR (st.st_mode) && !S_ISLNK (st.st_mode)) {
-					tmp[i] = '/';
-					return -1;
-				}
-			} else {
-				if (errno == ENOENT) {
-					/* Try to create directory. If another thread/process created it
-					 * concurrently, handle EEXIST by re-checking via lstat to avoid TOCTOU. */
-					if (OTEZIP_MKDIR (tmp, 0755) != 0) {
-						if (errno == EEXIST) {
-							/* Re-check what exists */
-							if (OTEZIP_LSTAT (tmp, &st) != 0) {
-								tmp[i] = '/';
-								return -1;
-							}
-							if (S_ISLNK (st.st_mode) && !follow_symlinks ()) {
-								tmp[i] = '/';
-								return -1;
-							}
-							if (!S_ISDIR (st.st_mode)) {
-								tmp[i] = '/';
-								return -1;
-							}
-						} else {
-							tmp[i] = '/';
-							return -1;
-						}
-					}
-				} else {
-					tmp[i] = '/';
-					return -1;
-				}
-			}
-			tmp[i] = '/';
+#ifdef _WIN32
+static int windows_component_ok(const char *name) {
+	size_t len = strlen (name);
+	if (!len || name[len - 1] == '.' || name[len - 1] == ' ' || strpbrk (name, "<>:\"|?*")) {
+		return 0;
+	}
+	for (size_t i = 0; i < len; i++) {
+		if ((unsigned char)name[i] < 32) {
+			return 0;
 		}
 	}
+	size_t base = strcspn (name, ".");
+	while (base && name[base - 1] == ' ') {
+		base--;
+	}
+	if (base == 3 && (!_strnicmp (name, "CON", 3) || !_strnicmp (name, "PRN", 3) ||
+		!_strnicmp (name, "AUX", 3) || !_strnicmp (name, "NUL", 3))) {
+		return 0;
+	}
+	if ((base == 6 && !_strnicmp (name, "CONIN$", 6)) ||
+		(base == 7 && !_strnicmp (name, "CONOUT$", 7))) {
+		return 0;
+	}
+	return base < 4 || (_strnicmp (name, "COM", 3) && _strnicmp (name, "LPT", 3));
+}
+
+/* Holding the handles without delete sharing keeps the checked names stable. */
+static int lock_directory(extract_target *target, const char *path, int create) {
+	DWORD flags = FILE_FLAG_BACKUP_SEMANTICS;
+	if (!follow_symlinks ()) {
+		flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+	}
+	HANDLE dir = CreateFileA (path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL, OPEN_EXISTING, flags, NULL);
+	if (dir == INVALID_HANDLE_VALUE && create && GetLastError () == ERROR_FILE_NOT_FOUND) {
+		if (!CreateDirectoryA (path, NULL) && GetLastError () != ERROR_ALREADY_EXISTS) {
+			return -1;
+		}
+		dir = CreateFileA (path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL, OPEN_EXISTING, flags, NULL);
+	}
+	if (dir == INVALID_HANDLE_VALUE) {
+		return -1;
+	}
+	BY_HANDLE_FILE_INFORMATION info;
+	if (!GetFileInformationByHandle (dir, &info) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+		(!follow_symlinks () && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))) {
+		CloseHandle (dir);
+		return -1;
+	}
+	target->dirs[target->dir_count++] = dir;
 	return 0;
 }
 
-static int create_staging_file(const char *path, char *temp, size_t capacity) {
-	const char *leaf = strrchr (path, '/');
-	size_t prefix = leaf? (size_t)(leaf + 1 - path): 0;
-	int n = snprintf (temp, capacity, "%.*s.otezip-XXXXXX", (int)prefix, path);
-	if (n < 0 || (size_t)n >= capacity) {
+static int open_target(extract_target *target, char *path, int directory) {
+	if (lock_directory (target, ".", 0) != 0) {
 		return -1;
 	}
-#ifdef _WIN32
-	if (_mktemp_s (temp, capacity) != 0) {
+	char *component = path;
+	for (char *sep = strchr (component, '/'); sep; sep = strchr (component, '/')) {
+		*sep = '\0';
+		int ret = windows_component_ok (component)? lock_directory (target, path, 1): -1;
+		*sep = '/';
+		if (ret != 0) {
+			return -1;
+		}
+		component = sep + 1;
+	}
+	if (!windows_component_ok (component)) {
 		return -1;
 	}
-	return _open (temp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
-#else
-	return mkstemp (temp);
-#endif
+	target->leaf = path;
+	return directory? lock_directory (target, path, 1): 0;
 }
 
-static int publish_output(const char *temp, const char *path) {
+static int create_staging_file(extract_target *target) {
+	const char *path = target->leaf;
+	const char *leaf = strrchr (path, '/');
+	size_t prefix = leaf? (size_t)(leaf + 1 - path): 0;
+	int n = snprintf (target->stage, sizeof (target->stage), "%.*s.otezip-XXXXXX", (int)prefix, path);
+	if (n < 0 || (size_t)n >= sizeof (target->stage) ||
+		_mktemp_s (target->stage, sizeof (target->stage)) != 0) {
+		target->stage[0] = '\0';
+		return -1;
+	}
+	int fd = _open (target->stage, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+	if (fd < 0) {
+		target->stage[0] = '\0';
+	}
+	return fd;
+}
+
+static int publish_output(extract_target *target) {
 	if (g_force) {
-		struct stat st;
-		if (OTEZIP_LSTAT (path, &st) == 0) {
-			if (!S_ISREG (st.st_mode)) {
+		DWORD attributes = GetFileAttributesA (target->leaf);
+		if (attributes == INVALID_FILE_ATTRIBUTES) {
+			if (GetLastError () != ERROR_FILE_NOT_FOUND) {
 				return -1;
 			}
-		} else if (errno != ENOENT) {
+		} else if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) {
 			return -1;
 		}
 	}
-#ifdef _WIN32
-	return MoveFileExA (temp, path, g_force? MOVEFILE_REPLACE_EXISTING: 0)? 0: -1;
-#else
-	if (g_force) {
-		return rename (temp, path);
-	}
-	if (link (temp, path) != 0) {
+	if (!MoveFileExA (target->stage, target->leaf, g_force? MOVEFILE_REPLACE_EXISTING: 0)) {
 		return -1;
 	}
-	(void)unlink (temp);
+	target->stage[0] = '\0';
 	return 0;
-#endif
 }
+
+static void close_target(extract_target *target) {
+	if (*target->stage) {
+		(void)DeleteFileA (target->stage);
+	}
+	while (target->dir_count) {
+		CloseHandle (target->dirs[--target->dir_count]);
+	}
+}
+
+#else
+
+static int open_target(extract_target *target, char *path, int directory) {
+	int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+	if (!follow_symlinks ()) {
+		flags |= O_NOFOLLOW;
+	}
+	target->dir = open (".", flags);
+	if (target->dir < 0) {
+		return -1;
+	}
+
+	char *component = path;
+	for (;;) {
+		char *sep = strchr (component, '/');
+		if (!sep && !directory) {
+			target->leaf = component;
+			return 0;
+		}
+		if (sep) {
+			*sep = '\0';
+		}
+		int next = openat (target->dir, component, flags);
+		if (next < 0 && errno == ENOENT) {
+			if (mkdirat (target->dir, component, 0755) == 0 || errno == EEXIST) {
+				next = openat (target->dir, component, flags);
+			}
+		}
+		if (sep) {
+			*sep = '/';
+		}
+		if (next < 0) {
+			return -1;
+		}
+		close (target->dir);
+		target->dir = next;
+		if (!sep) {
+			return 0;
+		}
+		component = sep + 1;
+	}
+}
+
+static int create_staging_file(extract_target *target) {
+	static unsigned sequence;
+	for (unsigned attempt = 0; attempt < 128; attempt++) {
+		snprintf (target->stage, sizeof (target->stage), ".otezip-%lu-%u", (unsigned long)getpid (), sequence++);
+		mode_t mask = umask (0077);
+		int created = mkdirat (target->dir, target->stage, 0700);
+		int error = errno;
+		umask (mask);
+		if (!created) {
+			target->staging_dir = openat (target->dir, target->stage, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			struct stat st;
+			if (target->staging_dir < 0 || fstat (target->staging_dir, &st) != 0 ||
+				st.st_uid != geteuid () || (st.st_mode & 077)) {
+				if (target->staging_dir >= 0) {
+					close (target->staging_dir);
+					target->staging_dir = -1;
+				}
+				target->stage[0] = '\0';
+				return -1;
+			}
+			return openat (target->staging_dir, "data", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		}
+		if (error != EEXIST) {
+			break;
+		}
+	}
+	target->stage[0] = '\0';
+	return -1;
+}
+
+static int publish_output(extract_target *target) {
+	if (!g_force) {
+		return linkat (target->staging_dir, "data", target->dir, target->leaf, 0);
+	}
+	struct stat st;
+	if (fstatat (target->dir, target->leaf, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+		if (!S_ISREG (st.st_mode)) {
+			return -1;
+		}
+	} else if (errno != ENOENT) {
+		return -1;
+	}
+	return renameat (target->staging_dir, "data", target->dir, target->leaf);
+}
+
+static void close_target(extract_target *target) {
+	if (target->staging_dir >= 0) {
+		(void)unlinkat (target->staging_dir, "data", 0);
+		close (target->staging_dir);
+	}
+	if (*target->stage) {
+		(void)unlinkat (target->dir, target->stage, AT_REMOVEDIR);
+	}
+	if (target->dir >= 0) {
+		close (target->dir);
+	}
+}
+#endif
 
 static int write_all(int fd, const uint8_t *data, size_t size, const char *path) {
 	while (size > 0) {
@@ -501,35 +605,35 @@ static int extract_entry(zip_t *za, zip_uint64_t i, zip_file_t *zf, mode_t allow
 		return 1;
 	}
 
-	/* If entry denotes a directory (name ends with '/'), create it */
-	size_t rlen = raw_name? strlen (raw_name): 0;
-	if (rlen > 0 && raw_name[rlen - 1] == '/') {
-		if (ensure_parent_dirs (path) != 0) {
-			fprintf (stderr, "Failed to create directory for %s\n", path);
-			return 1;
-		}
-		if (OTEZIP_MKDIR (path, 0755) != 0 && errno != EEXIST) {
-			fprintf (stderr, "Failed to create directory %s\n", path);
-			return 1;
-		}
+	size_t len = strlen (raw_name);
+	int directory = raw_name[len - 1] == '/';
+#ifdef _WIN32
+	extract_target target = { 0 };
+#else
+	extract_target target = { .dir = -1, .staging_dir = -1 };
+#endif
+	if (open_target (&target, path, directory) != 0) {
+		fprintf (stderr, "Cannot open destination for %s\n", path);
+		close_target (&target);
+		return 1;
+	}
+	if (directory) {
+		close_target (&target);
 		return 0;
 	}
 
-	if (ensure_parent_dirs (path) != 0) {
-		fprintf (stderr, "Cannot ensure parent dirs for %s\n", path);
-		return 1;
+#ifndef _WIN32
+	mode_t mode = (mode_t)((entry->external_attr >> 16) & 0777);
+	if (!mode) {
+		mode = 0644;
 	}
-
-	/* Mode from the central directory external attributes, masked to 0777
-	 * to avoid applying SUID/SGID/sticky from the archive */
-	mode_t mode = (mode_t) ((entry->external_attr >> 16) & 0777);
-	if (mode == 0) {
-		mode = 0644; /* fallback */
-	}
-	char temp[PATH_MAX];
-	int fd = create_staging_file (path, temp, sizeof (temp));
+#else
+	(void)allowed_mode;
+#endif
+	int fd = create_staging_file (&target);
 	if (fd < 0) {
 		fprintf (stderr, "Cannot stage output for %s\n", path);
+		close_target (&target);
 		return 1;
 	}
 	/* Stream the entry; decoding and CRC errors surface from zip_fread */
@@ -554,25 +658,28 @@ static int extract_entry(zip_t *za, zip_uint64_t i, zip_file_t *zf, mode_t allow
 		}
 		total += (unsigned long)n;
 	}
-	if (ok && OTEZIP_FCHMOD (fd, mode & allowed_mode) != 0) {
+#ifndef _WIN32
+	if (ok && fchmod (fd, mode & allowed_mode) != 0) {
 		ok = 0;
 	}
+#endif
 	if (close (fd) != 0 && ok) {
 		fprintf (stderr, "Write error for %s: %s\n", path, strerror (errno));
 		ok = 0;
 	}
 	if (!ok) {
-		unlink (temp);
+		close_target (&target);
 		if (!read_failed) {
 			fprintf (stderr, "Failed to fully write %s\n", path);
 		}
 		return 1;
 	}
-	if (publish_output (temp, path) != 0) {
-		unlink (temp);
+	if (publish_output (&target) != 0) {
+		close_target (&target);
 		fprintf (stderr, "Cannot publish %s\n", path);
 		return 1;
 	}
+	close_target (&target);
 	printf ("Extracted %s (%lu bytes)\n", path, total);
 	return 0;
 }
@@ -586,9 +693,7 @@ static int extract_all(const char *path) {
 	}
 
 	mode_t allowed_mode = 0777;
-#ifdef _WIN32
-	(void)allowed_mode;
-#else
+#ifndef _WIN32
 	mode_t mask = umask (0);
 	umask (mask);
 	allowed_mode &= ~mask;
