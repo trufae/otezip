@@ -7,6 +7,9 @@
  */
 
 #define _GNU_SOURCE
+#ifndef _FILE_OFFSET_BITS
+#define _FILE_OFFSET_BITS 64
+#endif
 #define OTEZIP_IMPLEMENTATION
 
 /* Suppress MSVC deprecation warnings for POSIX functions on Windows */
@@ -27,39 +30,17 @@
 #include <io.h>
 #include <direct.h>
 #define unlink _unlink
-#define close _close
-#define write _write
-#define creat _creat
-#ifndef ssize_t
-#define ssize_t int
-#endif
-static int otezip_mkstemp(char *template) {
-	if (_mktemp_s (template, strlen (template) + 1) != 0) {
-		return -1;
-	}
-	return _open (template, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY, _S_IREAD | _S_IWRITE);
-}
-#elif defined(__wasi__)
-#include <unistd.h>
-static int otezip_mkstemp(const char *prefix) {
-	char path[64];
-	for (int i = 0; i < 10000; i++) {
-		snprintf (path, sizeof (path), "%s_%d.tmp", prefix, i);
-		int fd = open (path, O_RDWR | O_CREAT | O_EXCL, 0600);
-		if (fd >= 0) {
-			return fd; // success
-		}
-	}
-	return -1;
-}
+#define otezip_seek _fseeki64
+#define otezip_tell _ftelli64
 #else
 #include <unistd.h>
-#define otezip_mkstemp mkstemp
+#define otezip_seek fseeko
+#define otezip_tell ftello
 #endif
 
 /* Cut the file at the current stream position */
 static int otezip_truncate_here(FILE *fp) {
-	long pos = ftell (fp);
+	int64_t pos = otezip_tell (fp);
 	if (pos < 0 || fflush (fp) != 0) {
 		return -1;
 	}
@@ -205,17 +186,43 @@ static void otezip_wr32(uint8_t *p, uint32_t v) {
 #define OTEZIP_ERR_READ -1 /* File read/seek error */
 #define OTEZIP_ERR_INCONS -2 /* Archive structure inconsistent */
 
-static inline int otezip_read_fully(FILE *fp, void *dst, size_t n) {
-	return fread (dst, 1, n, fp) == n? 0: -1;
+typedef struct otezip_input {
+	FILE *fp;
+	zip_source_t *source;
+	uint64_t size;
+	size_t refs;
+} otezip_input;
+
+static int otezip_input_close(otezip_input *input) {
+	if (--input->refs) {
+		return 0;
+	}
+	int ret = input->fp? fclose (input->fp): 0;
+	zip_source_free (input->source);
+	free (input);
+	return ret;
+}
+
+static int otezip_read_at(const otezip_input *input, uint64_t offset, void *dst, size_t n) {
+	if (offset > input->size || n > input->size - offset) {
+		return -1;
+	}
+	if (!n) {
+		return 0;
+	}
+	if (input->source) {
+		memcpy (dst, (const uint8_t *)input->source->buf + (size_t)offset, n);
+		return 0;
+	}
+	if (otezip_seek (input->fp, (int64_t)offset, SEEK_SET) != 0) {
+		return -1;
+	}
+	return fread (dst, 1, n, input->fp) == n? 0: -1;
 }
 
 /* locate EOCD record (last 64KiB + 22 bytes) */
-static long otezip_find_eocd(FILE *fp, uint8_t *eocd_out /*22+*/, size_t *cd_size, uint32_t *cd_ofs, uint16_t *total_entries) {
-	long file_size;
-	if (fseek (fp, 0, SEEK_END) != 0) {
-		return OTEZIP_ERR_READ;
-	}
-	file_size = ftell (fp);
+static int64_t otezip_find_eocd(const otezip_input *input, uint8_t *eocd_out, size_t *cd_size, uint32_t *cd_ofs, uint16_t *total_entries) {
+	uint64_t file_size = input->size;
 	if (file_size < 22) {
 		return OTEZIP_ERR_INCONS;
 	}
@@ -223,13 +230,10 @@ static long otezip_find_eocd(FILE *fp, uint8_t *eocd_out /*22+*/, size_t *cd_siz
 	/* Ensure both operands of the?: have the same unsigned type to avoid
 	 * signed/unsigned conversions. If file_size is smaller than max_back,
 	 * use file_size cast to size_t, otherwise use max_back. */
-	size_t search_len = (file_size < (long)max_back)? (size_t)file_size: max_back;
+	size_t search_len = (file_size < max_back)? (size_t)file_size: max_back;
 
-	if (fseek (fp, file_size - (long)search_len, SEEK_SET) != 0) {
-		return OTEZIP_ERR_READ;
-	}
 	uint8_t buf[65558];
-	if (otezip_read_fully (fp, buf, search_len) != 0) {
+	if (otezip_read_at (input, file_size - search_len, buf, search_len) != 0) {
 		return OTEZIP_ERR_READ;
 	}
 	size_t i;
@@ -247,7 +251,7 @@ static long otezip_find_eocd(FILE *fp, uint8_t *eocd_out /*22+*/, size_t *cd_siz
 			/* Ensure central directory lies within the file. Use 64-bit
 			 * arithmetic to avoid overflow when adding offsets. */
 			uint64_t cd_end = (uint64_t)cd_ofs_tmp + (uint64_t)cd_size_tmp;
-			if (cd_ofs_tmp > (uint32_t)file_size || cd_end > (uint64_t)file_size) {
+			if (cd_end > file_size) {
 				/* Central directory claims to be outside the file -> malformed */
 				continue;
 			}
@@ -255,20 +259,9 @@ static long otezip_find_eocd(FILE *fp, uint8_t *eocd_out /*22+*/, size_t *cd_siz
 			/* Validate that the central directory starts with a valid CDH signature.
 			 * This handles files with embedded EOCD signatures in compressed data. */
 			if (entries > 0 && cd_size_tmp >= 4) {
-				long saved_pos = ftell (fp);
-				if (saved_pos < 0) {
-					continue;
-				}
-				if (fseek (fp, (long)cd_ofs_tmp, SEEK_SET) != 0) {
-					continue;
-				}
 				uint8_t cd_sig[4];
-				if (otezip_read_fully (fp, cd_sig, 4) != 0) {
-					(void)fseek (fp, saved_pos, SEEK_SET);
-					continue;
-				}
-				(void)fseek (fp, saved_pos, SEEK_SET);
-				if (otezip_rd32 (cd_sig) != OTEZIP_SIG_CDH) {
+				if (otezip_read_at (input, cd_ofs_tmp, cd_sig, sizeof (cd_sig)) != 0 ||
+					otezip_rd32 (cd_sig) != OTEZIP_SIG_CDH) {
 					/* CD doesn't start with valid header - try next EOCD candidate */
 					continue;
 				}
@@ -278,7 +271,7 @@ static long otezip_find_eocd(FILE *fp, uint8_t *eocd_out /*22+*/, size_t *cd_siz
 			*total_entries = entries;
 			*cd_size = cd_size_tmp;
 			*cd_ofs = cd_ofs_tmp;
-			return (long) (file_size - search_len + i);
+			return (int64_t)(file_size - search_len + i);
 		}
 	}
 	/* not found */
@@ -333,26 +326,12 @@ static int otezip_load_central(zip_t *za, uint32_t *cd_ofs_out) {
 	size_t cd_size;
 	uint32_t cd_ofs;
 	uint16_t n_entries;
-	long eocd_pos;
+	int64_t eocd_pos;
 
-	eocd_pos = otezip_find_eocd (za->fp, eocd, &cd_size, &cd_ofs, &n_entries);
+	eocd_pos = otezip_find_eocd (za->input, eocd, &cd_size, &cd_ofs, &n_entries);
 	if (eocd_pos < 0) {
 		/* Return the specific error code from find_eocd */
 		return (int)eocd_pos;
-	}
-
-	/* Validate central directory against actual file size to avoid
-	 * out-of-bounds reads or huge allocations. */
-	if (fseek (za->fp, 0, SEEK_END) != 0) {
-		return OTEZIP_ERR_READ;
-	}
-	long file_size_long = ftell (za->fp);
-	if (file_size_long < 0) {
-		return OTEZIP_ERR_READ;
-	}
-	uint64_t file_size = (uint64_t)file_size_long;
-	if ((uint64_t)cd_ofs + (uint64_t)cd_size > file_size) {
-		return OTEZIP_ERR_INCONS;
 	}
 
 	/* A valid empty ZIP may contain only an EOCD record with an empty
@@ -369,9 +348,6 @@ static int otezip_load_central(zip_t *za, uint32_t *cd_ofs_out) {
 	}
 
 	/* read entire central directory */
-	if (fseek (za->fp, cd_ofs, SEEK_SET) != 0) {
-		return OTEZIP_ERR_READ;
-	}
 	/* Validate central directory size isn't unreasonably large */
 	if (cd_size > OTEZIP_MAX_PAYLOAD) {
 		return OTEZIP_ERR_INCONS;
@@ -380,7 +356,7 @@ static int otezip_load_central(zip_t *za, uint32_t *cd_ofs_out) {
 	if (!cd_buf) {
 		return OTEZIP_ERR_READ;
 	}
-	if (otezip_read_fully (za->fp, cd_buf, cd_size) != 0) {
+	if (otezip_read_at (za->input, cd_ofs, cd_buf, cd_size) != 0) {
 		free (cd_buf);
 		return OTEZIP_ERR_READ;
 	}
@@ -599,25 +575,9 @@ static uint32_t otezip_compress_with(const otezip_codec *c, const uint8_t *in, s
 
 /* Validate entry e and read its compressed data into *out (caller frees) */
 static int otezip_read_compressed(zip_t *za, const struct otezip_entry *e, uint8_t **out) {
-	/* move to local header */
-	/* Validate local header offset against file size to avoid seeking
-	 * outside the file. Use 64-bit math for safety. */
-	if (fseek (za->fp, 0, SEEK_END) != 0) {
-		return -1;
-	}
-	long file_sz_l = ftell (za->fp);
-	if (file_sz_l < 0) {
-		return -1;
-	}
-	uint64_t file_sz = (uint64_t)file_sz_l;
-	if ((uint64_t)e->local_hdr_ofs > file_sz) {
-		return -1;
-	}
-	if (fseek (za->fp, (long)e->local_hdr_ofs, SEEK_SET) != 0) {
-		return -1;
-	}
+	uint64_t file_sz = za->input->size;
 	uint8_t lfh[30];
-	if (otezip_read_fully (za->fp, lfh, 30) != 0) {
+	if (otezip_read_at (za->input, e->local_hdr_ofs, lfh, sizeof (lfh)) != 0) {
 		return -1;
 	}
 	if (otezip_rd32 (lfh) != OTEZIP_SIG_LFH) {
@@ -663,17 +623,12 @@ static int otezip_read_compressed(zip_t *za, const struct otezip_entry *e, uint8
 		}
 	}
 
-	/* seek to compressed data (we were at local header +30 already) */
-	if (fseek (za->fp, (long)data_ofs, SEEK_SET) != 0) {
-		return -1;
-	}
-
 	/* read compressed data */
 	uint8_t *cbuf = (uint8_t *)calloc (e->comp_size ? e->comp_size : 1, 1);
 	if (!cbuf) {
 		return -1;
 	}
-	if (e->comp_size && otezip_read_fully (za->fp, cbuf, e->comp_size) != 0) {
+	if (e->comp_size && otezip_read_at (za->input, data_ofs, cbuf, e->comp_size) != 0) {
 		free (cbuf);
 		return -1;
 	}
@@ -745,7 +700,7 @@ static int otezip_extract_entry(zip_t *za, struct otezip_entry *e, uint8_t **out
 
 /* Helper function to validate archive state */
 static int otezip_is_valid(const zip_t *za) {
-	return (za != NULL && za->fp != NULL);
+	return za && za->input;
 }
 
 /* --------------  public API implementation  --------------- */
@@ -814,6 +769,30 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 		free (za);
 		return NULL;
 	}
+	otezip_input *input = (otezip_input *)calloc (1, sizeof (*input));
+	if (!input || otezip_seek (fp, 0, SEEK_END) != 0) {
+		if (errorp) {
+			*errorp = ZIP_ER_READ;
+		}
+		free (input);
+		fclose (fp);
+		free (za);
+		return NULL;
+	}
+	int64_t size = otezip_tell (fp);
+	if (size < 0) {
+		if (errorp) {
+			*errorp = ZIP_ER_READ;
+		}
+		free (input);
+		fclose (fp);
+		free (za);
+		return NULL;
+	}
+	input->fp = fp;
+	input->size = (uint64_t)size;
+	input->refs = 1;
+	za->input = input;
 	za->fp = fp;
 	if (za->mode == 0 || (exists && ! (flags & ZIP_TRUNCATE))) {
 		/* Load central directory for existing archive */
@@ -838,17 +817,6 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 		}
 
 		if (za->mode == 1) {
-			/* New entries overwrite the old central directory, which is
-			 * rewritten after them on close. This seek is also required
-			 * by C before writing to a stream that was last read. */
-			if (fseek (za->fp, (long)cd_ofs, SEEK_SET) != 0) {
-				if (errorp) {
-					*errorp = ZIP_ER_READ;
-				}
-				za->mode = 0;
-				zip_close (za);
-				return NULL;
-			}
 			za->next_index = za->n_entries;
 			za->write_offset = cd_ofs;
 		}
@@ -915,8 +883,8 @@ static int otezip_compress_data(const uint8_t *in_buf, size_t in_size, uint8_t *
 /* Add file to ZIP archive */
 static int otezip_write_entry(zip_t *za, struct otezip_entry *e, const uint8_t *data) {
 	uint64_t end = za->write_offset + 30u + strlen (e->name) + e->comp_size;
-	if (za->write_failed || za->write_offset > LONG_MAX || end > UINT32_MAX ||
-		fseek (za->fp, (long)za->write_offset, SEEK_SET) != 0) {
+	if (za->write_failed || end > UINT32_MAX ||
+		otezip_seek (za->fp, (int64_t)za->write_offset, SEEK_SET) != 0) {
 		return -1;
 	}
 	if (!otezip_write_local_header (za->fp, e->name, e->method, e->comp_size, e->uncomp_size, e->crc32) ||
@@ -926,6 +894,9 @@ static int otezip_write_entry(zip_t *za, struct otezip_entry *e, const uint8_t *
 	}
 	e->local_hdr_ofs = (uint32_t)za->write_offset;
 	za->write_offset = end;
+	if (end > za->input->size) {
+		za->input->size = end;
+	}
 	return 0;
 }
 
@@ -1079,8 +1050,8 @@ static int otezip_finalize_archive(zip_t *za) {
 	if (!otezip_is_valid (za) || !za->fp || za->mode != 1) {
 		return -1;
 	}
-	if (za->write_failed || za->write_offset > UINT32_MAX || za->write_offset > LONG_MAX ||
-		fseek (za->fp, (long)za->write_offset, SEEK_SET) != 0) {
+	if (za->write_failed || za->write_offset > UINT32_MAX ||
+		otezip_seek (za->fp, (int64_t)za->write_offset, SEEK_SET) != 0) {
 		return -1;
 	}
 	/* Write central directory headers. Accumulate in 64-bit and ensure
@@ -1119,10 +1090,8 @@ int zip_close(zip_t *za) {
 		finalize_ret = otezip_finalize_archive (za);
 	}
 
-	if (za->fp) {
-		if (fclose (za->fp) != 0 && finalize_ret == 0) {
-			finalize_ret = -1;
-		}
+	if (otezip_input_close (za->input) != 0 && finalize_ret == 0) {
+		finalize_ret = -1;
 	}
 	zip_uint64_t i;
 	for (i = 0; i < za->n_entries; i++) {
@@ -1356,37 +1325,37 @@ int zip_stat(zip_t *za, const char *fname, zip_flags_t flags, zip_stat_t *st) {
 }
 
 zip_t *zip_open_from_source(zip_source_t *src, int flags, zip_error_t *error) {
-	(void)error;
-	if (!src) {
-		return NULL;
+	int code = ZIP_ER_INVAL;
+	zip_t *za = NULL;
+	if (src && src->buf && src->len <= SIZE_MAX && src->len <= INT64_MAX &&
+		!(flags & (ZIP_CREATE | ZIP_EXCL | ZIP_TRUNCATE))) {
+		code = ZIP_ER_READ;
+		za = (zip_t *)calloc (1, sizeof (*za));
+		otezip_input *input = (otezip_input *)calloc (1, sizeof (*input));
+		if (za && input) {
+			input->source = src;
+			input->size = src->len;
+			input->refs = 1;
+			za->input = input;
+			uint32_t cd_offset;
+			int ret = otezip_load_central (za, &cd_offset);
+			if (ret == 0) {
+				code = ZIP_ER_OK;
+			} else {
+				code = ret == OTEZIP_ERR_INCONS? ZIP_ER_INCONS: ZIP_ER_READ;
+				input->source = NULL;
+				zip_close (za);
+				za = NULL;
+			}
+		} else {
+			free (input);
+			free (za);
+			za = NULL;
+		}
 	}
-	/* Since otezip's zip_source_t is a simple buffer wrapper,
-	 * we create a temporary file and write the buffer to it,
-	 * then open the archive normally. */
-	char tmp_path[] = "/tmp/otezip_XXXXXX";
-	/* Set restrictive umask before mkstemp for security */
-#if defined(__wasi__) || defined(_WIN32) || defined(_WIN64)
-	int fd = otezip_mkstemp (tmp_path);
-#else
-	mode_t old_umask = umask (077);
-	int fd = otezip_mkstemp (tmp_path);
-	umask (old_umask);
-#endif
-	if (fd < 0) {
-		return NULL;
-	}
-	/* Write the source buffer to the temp file */
-	int written = (int)write (fd, src->buf, (unsigned int)src->len);
-	close (fd);
-	if ((int)written != (int)src->len) {
-		unlink (tmp_path);
-		return NULL;
-	}
-	/* Open the archive from the temp file */
-	int errorp = 0;
-	zip_t *za = zip_open (tmp_path, flags, &errorp);
-	if (!za) {
-		unlink (tmp_path);
+	if (error) {
+		error->zip_err = code;
+		error->sys_err = 0;
 	}
 	return za;
 }
