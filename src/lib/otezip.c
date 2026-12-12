@@ -12,6 +12,11 @@
 #endif
 #define OTEZIP_IMPLEMENTATION
 
+/* Older MinGW headers hide the file APIs used for atomic append. */
+#if defined(__MINGW32__) && !defined(_WIN32_WINNT)
+#define _WIN32_WINNT 0x0600
+#endif
+
 /* Suppress MSVC deprecation warnings for POSIX functions on Windows */
 #if defined(_MSC_VER)
 #define _CRT_SECURE_NO_WARNINGS
