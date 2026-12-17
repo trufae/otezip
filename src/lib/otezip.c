@@ -116,49 +116,6 @@ static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t
 static int otezip_write_end_of_central_directory(FILE *fp, uint32_t num_entries, uint32_t central_dir_size, uint32_t central_dir_offset);
 static int otezip_finalize_archive(zip_t *za);
 
-/* Helper function to get compression method ID from string name.
- * Returns the OTEZIP_METHOD_* value or -1 if invalid/not supported. */
-int otezip_method_from_string(const char *method_name) {
-	if (!method_name) {
-		return -1;
-	}
-
-	struct method_map {
-		const char *name;
-		int method;
-	};
-
-	static const struct method_map methods[] = {
-#ifdef OTEZIP_ENABLE_STORE
-		{ "store", OTEZIP_METHOD_STORE },
-#endif
-#ifdef OTEZIP_ENABLE_DEFLATE
-		{ "deflate", OTEZIP_METHOD_DEFLATE },
-#endif
-#ifdef OTEZIP_ENABLE_ZSTD
-		{ "zstd", OTEZIP_METHOD_ZSTD },
-#endif
-#ifdef OTEZIP_ENABLE_LZMA
-		{ "lzma", OTEZIP_METHOD_LZMA },
-#endif
-#if OTEZIP_ENABLE_BROTLI
-		{ "brotli", OTEZIP_METHOD_BROTLI },
-#endif
-#if OTEZIP_ENABLE_LZFSE
-		{ "lzfse", OTEZIP_METHOD_LZFSE },
-#endif
-		{ NULL, -1 } /* sentinel */
-	};
-
-	for (size_t i = 0; methods[i].name != NULL; ++i) {
-		if (strcmp (method_name, methods[i].name) == 0) {
-			return methods[i].method;
-		}
-	}
-
-	return -1;
-}
-
 /* Global flag: when non-zero, verify CRC32 on extraction and fail on mismatch. */
 int otezip_verify_crc = 1;
 
@@ -547,10 +504,15 @@ static int otezip_load_central(zip_t *za, uint32_t *cd_ofs_out) {
 
 /* --------------  codec table  --------------- */
 
-/* Each method exposes zlib-style init/run/end calls for both directions.
+/* One descriptor per ZIP method other than STORE: the single list behind
+ * name lookup, read and write eligibility and the CLI help. Each exposes
+ * zlib-style init/run/end calls; read-only methods have no encoder.
  * Wrappers adapt the few init functions that take extra arguments. */
 typedef struct {
 	uint16_t method;
+	const char *name; /* for -z and otezip_method_from_string */
+	const char *description;
+	int legacy; /* private format of older releases: needs otezip_set_legacy_codecs */
 	int (*dec_init)(z_stream *strm);
 	int (*dec)(z_stream *strm, int flush);
 	int (*dec_end)(z_stream *strm);
@@ -561,7 +523,7 @@ typedef struct {
 	int streams; /* decoder can stop when output is full and resume later */
 } otezip_codec;
 
-#ifdef OTEZIP_ENABLE_DEFLATE
+#if OTEZIP_ENABLE_DEFLATE
 static int otezip_inflate_init(z_stream *strm) {
 	return otezip_inflateInit2 (strm, -MAX_WBITS); /* raw deflate, as stored in ZIP */
 }
@@ -572,7 +534,7 @@ static size_t otezip_deflate_bound(size_t n) {
 	return compressBound ((unsigned long)n);
 }
 #endif
-#ifdef OTEZIP_ENABLE_ZSTD
+#if OTEZIP_ENABLE_ZSTD
 static int otezip_zstd_init(z_stream *strm) {
 	return zstdInit (strm, Z_DEFAULT_COMPRESSION);
 }
@@ -588,7 +550,7 @@ static size_t otezip_lzfse_bound(size_t n) {
 	return n + n / 10 + 100;
 }
 #endif
-#ifdef OTEZIP_ENABLE_LZMA
+#if OTEZIP_ENABLE_LZMA
 static int otezip_lzma_init(z_stream *strm) {
 	return lzmaInit (strm, Z_DEFAULT_COMPRESSION);
 }
@@ -597,27 +559,34 @@ static size_t otezip_lzma_bound(size_t n) {
 }
 #endif
 static const otezip_codec otezip_codecs[] = {
-#ifdef OTEZIP_ENABLE_DEFLATE
-	{ OTEZIP_METHOD_DEFLATE, otezip_inflate_init, otezip_inflate, otezip_inflateEnd, otezip_deflate_init, otezip_deflate, otezip_deflateEnd, otezip_deflate_bound, 1 },
-#endif
-#ifdef OTEZIP_ENABLE_ZSTD
-	{ OTEZIP_METHOD_ZSTD, zstdDecompressInit, zstdDecompress, zstdDecompressEnd, otezip_zstd_init, zstdCompress, zstdEnd, otezip_zstd_bound, 0 },
-#endif
-#if OTEZIP_ENABLE_LZFSE
-	{ OTEZIP_METHOD_APPLE_LZFSE, otezip_lzfse_decode_init, otezip_lzfse_decode, otezip_lzfse_decode_end,
-		NULL, NULL, NULL, NULL, 1 },
-	{ OTEZIP_METHOD_LZFSE, lzfseDecompressInit, lzfseDecompress, lzfseDecompressEnd, otezip_lzfse_init, lzfseCompress, lzfseEnd, otezip_lzfse_bound, 0 },
-#endif
-#ifdef OTEZIP_ENABLE_LZMA
-	{ OTEZIP_METHOD_LZMA, lzmaDecompressInit, lzmaDecompress, lzmaDecompressEnd, otezip_lzma_init, lzmaCompress, lzmaEnd, otezip_lzma_bound, 1 },
+#if OTEZIP_ENABLE_DEFLATE
+	{ OTEZIP_METHOD_DEFLATE, "deflate", "DEFLATE compression", 0,
+		otezip_inflate_init, otezip_inflate, otezip_inflateEnd, otezip_deflate_init, otezip_deflate, otezip_deflateEnd, otezip_deflate_bound, 1 },
 #endif
 #if OTEZIP_ENABLE_BROTLI
-	{ OTEZIP_METHOD_BROTLI, otezip_brotli_decode_init, otezip_brotli_decode, otezip_brotli_decode_end,
+	{ OTEZIP_METHOD_BROTLI, "brotli", "RFC 7932 Brotli (OTEZIP-specific ZIP method)", 0,
+		otezip_brotli_decode_init, otezip_brotli_decode, otezip_brotli_decode_end,
 		otezip_brotli_encode_noop, otezip_brotli_encode, otezip_brotli_encode_noop, otezip_brotli_bound, 1 },
-	{ OTEZIP_METHOD_LEGACY_BROTLI, otezip_legacy_brotli_init, otezip_legacy_brotli_decode, otezip_legacy_brotli_end,
+	{ OTEZIP_METHOD_LEGACY_BROTLI, NULL, "legacy OTEZIP Brotli (read-only)", 1,
+		otezip_legacy_brotli_init, otezip_legacy_brotli_decode, otezip_legacy_brotli_end,
 		NULL, NULL, NULL, NULL, 1 },
 #endif
-	{ 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0 } /* sentinel */
+#if OTEZIP_ENABLE_LZFSE
+	{ OTEZIP_METHOD_APPLE_LZFSE, NULL, "Apple LZFSE (read-only)", 0,
+		otezip_lzfse_decode_init, otezip_lzfse_decode, otezip_lzfse_decode_end,
+		NULL, NULL, NULL, NULL, 1 },
+	{ OTEZIP_METHOD_LZFSE, "lzfse", "legacy OTEZIP LZFSE", 1,
+		lzfseDecompressInit, lzfseDecompress, lzfseDecompressEnd, otezip_lzfse_init, lzfseCompress, lzfseEnd, otezip_lzfse_bound, 0 },
+#endif
+#if OTEZIP_ENABLE_ZSTD
+	{ OTEZIP_METHOD_ZSTD, "zstd", "legacy OTEZIP Zstandard", 1,
+		zstdDecompressInit, zstdDecompress, zstdDecompressEnd, otezip_zstd_init, zstdCompress, zstdEnd, otezip_zstd_bound, 0 },
+#endif
+#if OTEZIP_ENABLE_LZMA
+	{ OTEZIP_METHOD_LZMA, "lzma", "legacy OTEZIP LZMA", 1,
+		lzmaDecompressInit, lzmaDecompress, lzmaDecompressEnd, otezip_lzma_init, lzmaCompress, lzmaEnd, otezip_lzma_bound, 1 },
+#endif
+	{ 0, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0 } /* sentinel */
 };
 
 static const otezip_codec *otezip_codec_find(uint16_t method) {
@@ -633,12 +602,45 @@ int otezip_method_is_supported(int method, int legacy) {
 	if (method == OTEZIP_METHOD_STORE) {
 		return 1;
 	}
-	if (method < 0 || method > UINT16_MAX ||
-		(method != OTEZIP_METHOD_DEFLATE && method != OTEZIP_METHOD_BROTLI && !legacy)) {
+	if (method < 0 || method > UINT16_MAX) {
 		return 0;
 	}
 	const otezip_codec *codec = otezip_codec_find ((uint16_t)method);
-	return codec && codec->enc;
+	return codec && codec->enc && (legacy || !codec->legacy);
+}
+
+int otezip_method_info_at(size_t index, otezip_method_info *info) {
+	if (!info) {
+		return -1;
+	}
+	if (index == 0) {
+		info->name = "store";
+		info->description = "Store files without compression";
+		info->method = OTEZIP_METHOD_STORE;
+		info->legacy = 0;
+		return 0;
+	}
+	/* Only writable methods have names */
+	for (const otezip_codec *c = otezip_codecs; c->dec; c++) {
+		if (c->name && --index == 0) {
+			info->name = c->name;
+			info->description = c->description;
+			info->method = c->method;
+			info->legacy = c->legacy;
+			return 0;
+		}
+	}
+	return -1;
+}
+
+int otezip_method_from_string(const char *method_name) {
+	otezip_method_info info;
+	for (size_t i = 0; method_name && otezip_method_info_at (i, &info) == 0; i++) {
+		if (strcmp (method_name, info.name) == 0) {
+			return info.method;
+		}
+	}
+	return -1;
 }
 
 /* Decompress exactly out_size bytes; returns 0 on success */
@@ -1344,9 +1346,7 @@ zip_file_t *zip_fopen_index(zip_t *za, zip_uint64_t index, zip_flags_t flags) {
 	otezip_input *input = za->input;
 	const otezip_codec *codec = otezip_codec_find (e->method);
 	int stored = e->method == OTEZIP_METHOD_STORE;
-	int legacy = e->method != OTEZIP_METHOD_DEFLATE && e->method != OTEZIP_METHOD_APPLE_LZFSE &&
-		e->method != OTEZIP_METHOD_BROTLI;
-	if ((!stored && (!codec || (legacy && !input->legacy_codecs))) ||
+	if ((!stored && (!codec || (codec->legacy && !input->legacy_codecs))) ||
 		!otezip_entry_within_limits (input, e)) {
 		return NULL;
 	}

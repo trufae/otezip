@@ -16,6 +16,10 @@ otezip: $(OTEZIP_CLI)
 libotezip.$(EXT_AR): $(OTEZIP_LIB)
 	cp -f $< $@
 
+# Library and CLI of the configuration in $(O), without the root copies
+lib: $(OTEZIP_LIB)
+cli: $(OTEZIP_CLI)
+
 mall:
 	meson build && ninja -C build
 	# Ensure a convenient top-level binary exists for quick invocation
@@ -36,6 +40,10 @@ SAN_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined
 test2:
 	UBSAN_OPTIONS=halt_on_error=1 $(MAKE) -C test O=$(abspath out/san) CFLAGS="$(SAN_FLAGS) $(CFLAGS)"
 
+# Each OTEZIP_ENABLE_* switch off, STORE-only and default, built with -Werror
+test-features:
+	sh test/test_features.sh
+
 asan: clean
 	meson build -Db_sanitize=address && ninja -C build
 	cp -f build/otezip ./otezip
@@ -47,4 +55,4 @@ clean:
 fmt indent:
 	find . -path ./src/lib/brotli -prune -o -name "*.c" -exec clang-format-radare2 -i {} \;
 
-.PHONY: all mall clean install uninstall test test2 asan fmt-indent
+.PHONY: all lib cli mall clean install uninstall test test2 test-features asan fmt-indent

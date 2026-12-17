@@ -31,6 +31,9 @@ jobs:
       - name: Run asan tests
         run: make test2
 
+      - name: Test feature switches
+        run: make test-features
+
       - name: Test meson build
         run: |
           meson setup mbuild && ninja -C mbuild

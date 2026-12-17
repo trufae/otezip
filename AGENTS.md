@@ -9,7 +9,8 @@
 ## Build, Test, and Development Commands
 
 - Build default binary: `make`
-- Choose algorithms: toggle the `OTEZIP_ENABLE_*` defines in `config.h`
+- Choose algorithms: override the `OTEZIP_ENABLE_*` defaults from `config.h`, e.g. `make O=out/nozstd CPPFLAGS=-DOTEZIP_ENABLE_ZSTD=0` (Meson: `-Dc_args=-DOTEZIP_ENABLE_ZSTD=0`)
+- Feature builds: `make test-features` builds each switch off and a STORE-only build with `-Werror` and checks help, selection and method IDs
 - Install/uninstall: `make install` / `make uninstall`
 - Run tests: `make -C test` (builds unit tests, runs integration script)
 - Sanitized tests: `make test2`. Each configuration builds into its own `out/<name>` directory (objects, `libotezip.a`, CLI, unit tests); pick one with `O=out/<name>`
@@ -23,7 +24,7 @@
 - Language: C (C99). Aim for warning-free builds with `-Wall`/`-Wextra`.
 - Indentation: tabs preferred (match existing files). Keep lines concise.
 - File naming: core in `otezip.*`; algorithms as `name-*.inc.c`; tests as `test_*.c` and `test_*.sh`.
-- Preprocessor: guard features with `OTEZIP_ENABLE_*` and reuse `OTEZIP_METHOD_*` IDs from `config.h`.
+- Preprocessor: guard features with `#if OTEZIP_ENABLE_*` (never `#ifdef`: a switch may be 0) and reuse `OTEZIP_METHOD_*` IDs from `config.h`. Describe each ZIP method once, in the codec table in `otezip.c`.
 
 ## Testing Guidelines
 - Unit tests: add focused tests in `test/unit/` and register in `test/unit/Makefile`.
@@ -39,4 +40,4 @@
 - Bump the version in `config.h` and in `meson.build` together; Meson refuses to configure when they differ.
 
 ## Configuration Tips
-- Enable/disable algorithms via `config.h`. Ensure fallbacks work (code auto-falls back to STORE when compression is ineffective).
+- Enable/disable algorithms with `-DOTEZIP_ENABLE_*=0|1` (defaults in `config.h`). Ensure fallbacks work (code auto-falls back to STORE when compression is ineffective).

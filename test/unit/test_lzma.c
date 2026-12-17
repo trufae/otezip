@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* Include LZMA implementation */
-#define OTEZIP_ENABLE_LZMA
+#define OTEZIP_ENABLE_LZMA 1
 #include "../../src/lib/lzma.inc.c"
 #include "xfail.h"
 

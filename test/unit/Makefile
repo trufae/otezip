@@ -24,16 +24,16 @@ $(U):
 
 # Checks system zlib against the reference implementation
 $(U)/test_deflate: test_deflate.c $(OTEZIP_STAMP) | $(U)
-	$(CC) $(CFLAGS) $(OTEZIP_DEPFLAGS) -MF $@.d -o $@ $< $(LDFLAGS) -lz
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(OTEZIP_DEPFLAGS) -MF $@.d -o $@ $< $(LDFLAGS) -lz
 
 $(addprefix $(U)/,$(STANDALONE)): $(U)/%: %.c $(OTEZIP_STAMP) | $(U)
-	$(CC) $(CFLAGS) $(OTEZIP_DEPFLAGS) -MF $@.d $(OTEZIP_INC) -o $@ $< $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(OTEZIP_DEPFLAGS) -MF $@.d $(OTEZIP_INC) -o $@ $< $(LDFLAGS)
 
 $(addprefix $(U)/,$(FAULT)): $(U)/%: %.c $(O)/otezip_brotli.o $(OTEZIP_STAMP) | $(U)
-	$(CC) $(CFLAGS) $(OTEZIP_DEPFLAGS) -MF $@.d $(OTEZIP_INC) -DOTEZIP_BROTLI_SEPARATE -o $@ $< $(O)/otezip_brotli.o $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(OTEZIP_DEPFLAGS) -MF $@.d $(OTEZIP_INC) -DOTEZIP_BROTLI_SEPARATE -o $@ $< $(O)/otezip_brotli.o $(LDFLAGS)
 
 $(addprefix $(U)/,$(LIBRARY)): $(U)/%: %.c $(OTEZIP_LIB) $(OTEZIP_STAMP) | $(U)
-	$(CC) $(CFLAGS) $(OTEZIP_DEPFLAGS) -MF $@.d -D_DEFAULT_SOURCE $(OTEZIP_INC) -o $@ $< $(OTEZIP_LIB) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(OTEZIP_DEPFLAGS) -MF $@.d -D_DEFAULT_SOURCE $(OTEZIP_INC) -o $@ $< $(OTEZIP_LIB) $(LDFLAGS)
 
 -include $(wildcard $(U)/*.d)
 

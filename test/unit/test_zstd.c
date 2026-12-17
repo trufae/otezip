@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* Include ZSTD implementation */
-#define OTEZIP_ENABLE_ZSTD
+#define OTEZIP_ENABLE_ZSTD 1
 #include "../../src/lib/zstd.inc.c"
 #include "xfail.h"
 

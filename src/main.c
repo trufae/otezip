@@ -90,18 +90,36 @@ static void usage(void) {
 	"  -v   Show version number\n\n"
 	"Options:");
 
-	/* Show compression options based on what's enabled in config */
-	puts ("  -z <method>, -z<method>  Use compression method (default: deflate if available, else store)");
-#ifdef OTEZIP_ENABLE_STORE
-	puts ("      store     Store files without compression");
+	/* The library lists the methods this build can write */
+	puts ("  -z <method>, -z<method>  Use compression method (default: "
+#if OTEZIP_ENABLE_DEFLATE
+		"deflate"
+#else
+		"store"
 #endif
-#ifdef OTEZIP_ENABLE_DEFLATE
-	puts ("      deflate   Use deflate compression");
-#endif
+		")");
+	otezip_method_info info;
+	int legacy = 0;
+	for (size_t i = 0; otezip_method_info_at (i, &info) == 0; i++) {
+		if (info.legacy) {
+			legacy = 1;
+		} else {
+			printf ("      %-9s %s\n", info.name, info.description);
+		}
+	}
+	if (legacy) {
+		fputs ("  --legacy-codecs Read and write private codecs of older OTEZIP releases"
 #if OTEZIP_ENABLE_BROTLI
-	puts ("      brotli    Use Brotli compression (OTEZIP-specific ZIP method)");
+			" (also needed to read their Brotli, method 97)"
 #endif
-	puts ("  --legacy-codecs Use private codecs from older OTEZIP releases (zstd, lzma, brotli, lzfse)");
+			":", stdout);
+		for (size_t i = 0; otezip_method_info_at (i, &info) == 0; i++) {
+			if (info.legacy) {
+				printf (" %s", info.name);
+			}
+		}
+		puts ("");
+	}
 	puts ("  -P<policy>, --policy=<policy>  Extraction policy for suspicious entries\n"
 	"      reject (default)  - reject entries with absolute paths, empty names, '..' that escape, or symlink parents\n"
 	"      strip             - remove leading '..' components that would escape (e.g., '../../a' -> 'a')\n"
@@ -1037,7 +1055,7 @@ int main(int argc, char **argv) {
 
 	/* Set default compression method based on available algorithms */
 	int compression_method = 0; /* Default to store */
-#ifdef OTEZIP_ENABLE_DEFLATE
+#if OTEZIP_ENABLE_DEFLATE
 	compression_method = OTEZIP_METHOD_DEFLATE; /* Default to deflate if available */
 #endif
 

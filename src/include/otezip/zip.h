@@ -266,8 +266,18 @@ int otezip_set_legacy_codecs(zip_t *za, int enabled);
 int otezip_method_is_supported(int method, int legacy);
 int otezip_set_default_method(zip_t *za, int method);
 
-/* Helper function to get compression method ID from string name.
- * Returns the OTEZIP_METHOD_* value or -1 if invalid/not supported. */
+/* Writable ZIP methods built in, STORE first. Fills *info for the method at
+ * index and returns 0, or returns -1 past the last one. */
+typedef struct {
+    const char *name;        /* as accepted by otezip_method_from_string */
+    const char *description;
+    int method;              /* OTEZIP_METHOD_* */
+    int legacy;              /* needs otezip_set_legacy_codecs to be selected */
+} otezip_method_info;
+int otezip_method_info_at(size_t index, otezip_method_info *info);
+
+/* Returns the OTEZIP_METHOD_* value of a writable method's name, or -1 if
+ * the name is unknown or the method is not built in. */
 int otezip_method_from_string(const char *method_name);
 
 #endif /* OTEZIP_H_ */

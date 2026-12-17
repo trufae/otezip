@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdint.h>
 
-#define OTEZIP_ENABLE_LZMA
+#define OTEZIP_ENABLE_LZMA 1
 #include "../../src/lib/lzma.inc.c"
 
 #define DATA_SIZE (300 * 1024) /* Several 64 KiB encoder chunks */

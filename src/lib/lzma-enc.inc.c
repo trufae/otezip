@@ -78,7 +78,7 @@ int lzmaCompressInit2_(z_stream *strm, int level, int windowBits, int memLevel, 
 #endif
 
 /* ------------- Implementation ------------- */
-#ifdef OTEZIP_ENABLE_LZMA
+#if OTEZIP_ENABLE_LZMA
 
 /* --- Helper Functions --- */
 

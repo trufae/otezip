@@ -126,7 +126,7 @@ int zstdDecompressInit2_(z_stream *strm, int windowBits, const char *version, in
 #endif
 
 /* ------------- Implementation ------------- */
-#ifdef OTEZIP_ENABLE_ZSTD
+#if OTEZIP_ENABLE_ZSTD
 
 /* --- Helper Functions --- */
 
