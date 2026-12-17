@@ -516,6 +516,43 @@ test_version() {
     echo "ok"
 }
 test_version || exit 1
+
+# A failed gunzip must leave an existing destination untouched and no
+# staging file behind; same input and output paths must still work.
+test_gunzip_keeps_destination() {
+    init
+    echo "[***] Testing that failed gunzip keeps the existing destination"
+    seq 1 100000 > big.txt
+    gzip -c big.txt > big.gz || error "gzip failed"
+    no_stage() {
+        ls -a | grep -q '\.otezip-' && error "staging file left behind after $1"
+        return 0
+    }
+
+    head -c $(($(wc -c < big.gz) - 1)) big.gz > trunc.gz
+    echo keep > dest
+    $MZ -d trunc.gz dest >/dev/null 2>&1 && error "truncated gzip was accepted"
+    [ "$(cat dest)" = keep ] || error "truncated gzip replaced the destination"
+    no_stage "a truncated input"
+
+    { printf 'one\n' | gzip -c; printf 'not a gzip member'; } > badmember.gz
+    $MZ -d badmember.gz dest >/dev/null 2>&1 && error "bad second member was accepted"
+    [ "$(cat dest)" = keep ] || error "bad second member replaced the destination"
+    no_stage "a bad second member"
+
+    # The file size limit makes the final writes fail with EFBIG
+    ( trap '' XFSZ; ulimit -f 16; $MZ -d big.gz dest >/dev/null 2>&1 ) &&
+        error "write beyond the file size limit succeeded"
+    [ "$(cat dest)" = keep ] || error "failed write replaced the destination"
+    no_stage "a failed write"
+
+    cp big.gz same.gz
+    $MZ -d same.gz same.gz >/dev/null || error "gunzip onto its own input failed"
+    cmp -s same.gz big.txt || error "gunzip onto its own input produced wrong data"
+    no_stage "decoding onto the input"
+    fini
+}
+test_gunzip_keeps_destination || exit 1
 test_write_error_cleanup || exit 1
 test_fifo_target || exit 1
 test_gunzip || exit 1

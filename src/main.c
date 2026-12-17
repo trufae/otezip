@@ -787,6 +787,67 @@ static uint8_t *deflate_to_gzip(const uint8_t *input_data, size_t input_size, si
 	return buf;
 }
 
+/* Output written beside its destination and renamed over it only after every
+ * byte and the close succeed, so a failure leaves an existing file intact. */
+typedef struct {
+	char stage[PATH_MAX];
+	FILE *fp;
+} staged_output;
+
+static FILE *stage_open(staged_output *out, const char *path) {
+	const char *slash = strrchr (path, '/');
+#ifdef _WIN32
+	const char *bslash = strrchr (path, '\\');
+	if (bslash > slash) {
+		slash = bslash;
+	}
+#endif
+	size_t dir = slash? (size_t)(slash + 1 - path): 0;
+	int n = snprintf (out->stage, sizeof (out->stage), "%.*s.otezip-XXXXXX", (int)dir, path);
+	out->fp = NULL;
+	if (n < 0 || (size_t)n >= sizeof (out->stage)) {
+		return NULL;
+	}
+#ifdef _WIN32
+	int fd = _mktemp_s (out->stage, sizeof (out->stage)) == 0
+		? _open (out->stage, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE)
+		: -1;
+	if (fd >= 0 && !(out->fp = _fdopen (fd, "wb"))) {
+		_close (fd);
+	}
+#else
+	int fd = mkstemp (out->stage);
+	if (fd >= 0) {
+		/* Match the mode fopen would have given a new file */
+		mode_t mask = umask (0);
+		umask (mask);
+		if (fchmod (fd, 0666 & ~mask) != 0 || !(out->fp = fdopen (fd, "wb"))) {
+			close (fd);
+		}
+	}
+#endif
+	if (!out->fp && fd >= 0) {
+		remove (out->stage);
+	}
+	return out->fp;
+}
+
+/* Closes the staged file and publishes it when ok; otherwise removes it. */
+static int stage_finish(staged_output *out, const char *path, int ok) {
+	if (fclose (out->fp) != 0) {
+		ok = 0;
+	}
+#ifdef _WIN32
+	ok = ok && MoveFileExA (out->stage, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#else
+	ok = ok && rename (out->stage, path) == 0;
+#endif
+	if (!ok) {
+		remove (out->stage);
+	}
+	return ok? 0: -1;
+}
+
 /* Decompress a gzip file (gunzip mode) */
 static int gunzip_file(const char *input_path, const char *output_path) {
 	FILE *fin = fopen (input_path, "rb");
@@ -821,23 +882,20 @@ static int gunzip_file(const char *input_path, const char *output_path) {
 	}
 	fclose (fin);
 
-	FILE *fout = fopen (output_path, "wb");
-	if (!fout) {
+	staged_output out;
+	if (!stage_open (&out, output_path)) {
 		fprintf (stderr, "Cannot create output file: %s\n", output_path);
 		free (input_data);
 		return 1;
 	}
 
 	size_t output_size = 0;
-	int ret = inflate_to_file (input_data, input_size, fout, &output_size);
+	int ret = inflate_to_file (input_data, input_size, out.fp, &output_size);
 	free (input_data);
-	if (fclose (fout) != 0 && ret == 0) {
-		fprintf (stderr, "Failed to write output file\n");
-		ret = -1;
-	}
-	if (ret != 0) {
-		/* Don't leave a partial file behind */
-		unlink (output_path);
+	if (stage_finish (&out, output_path, ret == 0) != 0) {
+		if (ret == 0) {
+			fprintf (stderr, "Failed to write output file: %s\n", output_path);
+		}
 		return 1;
 	}
 	printf ("Decompressed %s -> %s (%ld -> %lu bytes)\n",
@@ -888,22 +946,18 @@ static int gzip_file(const char *input_path, const char *output_path) {
 		return 1;
 	}
 
-	FILE *fout = fopen (output_path, "wb");
-	if (!fout) {
+	staged_output out;
+	if (!stage_open (&out, output_path)) {
 		fprintf (stderr, "Cannot create output file: %s\n", output_path);
 		free (output_data);
 		return 1;
 	}
-
-	if (fwrite (output_data, 1, output_size, fout) != output_size) {
-		fprintf (stderr, "Failed to write output file\n");
-		fclose (fout);
-		free (output_data);
+	int written = fwrite (output_data, 1, output_size, out.fp) == output_size;
+	free (output_data);
+	if (stage_finish (&out, output_path, written) != 0) {
+		fprintf (stderr, "Failed to write output file: %s\n", output_path);
 		return 1;
 	}
-
-	fclose (fout);
-	free (output_data);
 	printf ("Compressed %s -> %s (%ld -> %lu bytes)\n",
 		input_path, output_path, fsize, (unsigned long)output_size);
 	return 0;
