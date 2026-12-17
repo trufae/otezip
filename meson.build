@@ -22,12 +22,15 @@ otezip_src = files('src/lib/otezip.c', 'src/lib/brotli/otezip_brotli.c')
 # Consumers include <otezip/zip.h> and <otezip/zlib.h>. Code that uses the
 # bare names <zip.h> or <zlib.h> opts in with otezip_compat_dep, so the
 # default never shadows a system zlib.
-otezip_inc = include_directories('src/include')
+otezip_public_inc = include_directories('src/include')
 otezip_compat_inc = include_directories('src/include', 'src/include/otezip')
+# Kept for superprojects that build otezip_src themselves with otezip_inc
+# and include <zip.h> (radare2 does); those builds need no extra c_args.
+otezip_inc = otezip_compat_inc
 
 otezip_lib = static_library('otezip',
   otezip_src,
-  include_directories: otezip_inc,
+  include_directories: otezip_public_inc,
   c_args: ['-DOTEZIP_BROTLI_SEPARATE'],
   install: false,
   pic: true
@@ -35,7 +38,7 @@ otezip_lib = static_library('otezip',
 
 otezip_dep = declare_dependency(
   link_with: otezip_lib,
-  include_directories: otezip_inc
+  include_directories: otezip_public_inc
 )
 
 otezip_compat_dep = declare_dependency(

@@ -1,10 +1,12 @@
 /* The vendored Brotli subset behind OTEZIP's private interface. Built as its
- * own object by Make and Meson, or included by brotli.inc.c for single-file
- * builds of otezip.c. */
+ * own object when the build defines OTEZIP_BROTLI_SEPARATE (as Make and
+ * Meson do for otezip.c too), or included by brotli.inc.c otherwise. A build
+ * that compiles every file of otezip_src without that define gets an empty
+ * object here and the single-file otezip.c. */
 
 #include "../../include/otezip/config.h"
 
-#if OTEZIP_ENABLE_BROTLI
+#if OTEZIP_ENABLE_BROTLI && (defined(OTEZIP_BROTLI_SEPARATE) || defined(OTEZIP_BROTLI_FN))
 
 #include <stdlib.h>
 #include <string.h>

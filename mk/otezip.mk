@@ -38,7 +38,7 @@ $(O)/otezip.o: $(OTEZIP_ROOT)/src/lib/otezip.c $(OTEZIP_STAMP)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(OTEZIP_DEPFLAGS) -fPIC -DOTEZIP_BROTLI_SEPARATE $(OTEZIP_INC) -c $< -o $@
 
 $(O)/otezip_brotli.o: $(OTEZIP_ROOT)/src/lib/brotli/otezip_brotli.c $(OTEZIP_STAMP)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(OTEZIP_DEPFLAGS) -fPIC -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(OTEZIP_DEPFLAGS) -fPIC -DOTEZIP_BROTLI_SEPARATE -c $< -o $@
 
 $(O)/main.o: $(OTEZIP_ROOT)/src/main.c $(OTEZIP_STAMP)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(OTEZIP_DEPFLAGS) $(OTEZIP_INC) -c $< -o $@
