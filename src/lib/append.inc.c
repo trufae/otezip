@@ -1,4 +1,7 @@
-/* Stage changes to existing ZIPs beside the original and publish on close. */
+/* Stage changes to existing ZIPs beside the original and publish on close.
+ * The same transaction replaces an archive opened with ZIP_TRUNCATE. A new
+ * archive is written under its final name and tracked as the stage, so a
+ * failed close or zip_discard removes it. */
 
 #ifdef _WIN32
 typedef DWORD (WINAPI *otezip_get_security_info)(HANDLE, SE_OBJECT_TYPE,
@@ -20,6 +23,8 @@ typedef struct otezip_append {
 	char *path;
 	char *stage;
 	uint32_t original_offset;
+	int replace; /* ZIP_TRUNCATE: publish even without new entries */
+	int created; /* stage is the new archive itself, kept on success */
 #ifdef _WIN32
 	BY_HANDLE_FILE_INFORMATION stat, stage_stat;
 	HANDLE lock;
@@ -263,19 +268,22 @@ static void otezip_append_free(otezip_append *append) {
 	free (append);
 }
 
-static int otezip_append_snapshot(otezip_input *input, const char *path) {
+/* Replacing an archive may drop other hard links, as unlinking it would;
+ * appending must keep every name on the same contents. */
+static int otezip_append_snapshot(otezip_input *input, const char *path, int replace) {
 	otezip_append *append = calloc (1, sizeof (*append));
 	if (!append) {
 		return -1;
 	}
 	input->append = append;
+	append->replace = replace;
 #ifdef _WIN32
 	(void)path;
 	HANDLE original = (HANDLE)_get_osfhandle (_fileno (input->fp));
 	if (!GetFileInformationByHandle (original, &append->stat) ||
 		GetFileType (original) != FILE_TYPE_DISK ||
 		(append->stat.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_ENCRYPTED)) ||
-		append->stat.nNumberOfLinks != 1) {
+		(!replace && append->stat.nNumberOfLinks != 1)) {
 		return -1;
 	}
 	/* Keep the writer serialized while the source handle is closed for
@@ -294,7 +302,7 @@ static int otezip_append_snapshot(otezip_input *input, const char *path) {
 	}
 	append->lock = lock;
 	if (!GetFileInformationByHandle (original, &append->stat) ||
-		append->stat.nNumberOfLinks != 1 || (append->stat.dwFileAttributes & FILE_ATTRIBUTE_ENCRYPTED) ||
+		(!replace && append->stat.nNumberOfLinks != 1) || (append->stat.dwFileAttributes & FILE_ATTRIBUTE_ENCRYPTED) ||
 		!otezip_win_unnamed_stream_only (original) || !otezip_win_snapshot_security (append, original)) {
 		return -1;
 	}
@@ -319,13 +327,38 @@ static int otezip_append_snapshot(otezip_input *input, const char *path) {
 	}
 #endif
 	if (fstat (fd, &append->stat) != 0 || !S_ISREG (append->stat.st_mode) ||
-		append->stat.st_nlink != 1 || append->stat.st_size < 0) {
+		(!replace && append->stat.st_nlink != 1) || append->stat.st_size < 0) {
 		return -1;
 	}
 	input->size = (uint64_t)append->stat.st_size;
 	append->path = realpath (path, NULL);
 #endif
 	return append->path? 0: -1;
+}
+
+static int otezip_track_created(otezip_input *input, const char *path) {
+	otezip_append *append = calloc (1, sizeof (*append));
+	if (!append) {
+		return -1;
+	}
+	input->append = append;
+	append->created = 1;
+	size_t len = strlen (path) + 1;
+	append->stage = malloc (len);
+	if (!append->stage) {
+		return -1;
+	}
+	memcpy (append->stage, path, len);
+#ifdef _WIN32
+	if (!GetFileInformationByHandle ((HANDLE)_get_osfhandle (_fileno (input->fp)), &append->stage_stat)) {
+#else
+	if (fstat (fileno (input->fp), &append->stage_stat) != 0) {
+#endif
+		/* Without its identity the file cannot be removed safely later */
+		unlink (path);
+		return -1;
+	}
+	return 0;
 }
 
 static int otezip_append_unchanged(const otezip_append *append) {
@@ -603,6 +636,15 @@ static int otezip_close_append_writer(zip_t *za) {
 	return fclose (writer);
 }
 #endif
+
+/* Completes a new archive: close and check its writer before keeping it */
+static int otezip_close_created(zip_t *za) {
+#ifdef __wasi__
+	return fflush (za->fp);
+#else
+	return otezip_close_append_writer (za);
+#endif
+}
 
 static int otezip_publish_append(zip_t *za) {
 	otezip_append *append = za->input->append;

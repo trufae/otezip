@@ -105,8 +105,53 @@ static void check_failed_append(const char *path, const uint8_t *saved, size_t s
 	}
 	CHECK (zip_close (archive) == -1);
 	CHECK (!fault_stream && !fault_close);
+	/* A failed close keeps the handle, and the original, until discarded */
+	CHECK (zip_get_num_files (archive) == (fault == PAYLOAD_WRITE? 1u: 2u));
+	check_original (path, saved, size);
+	zip_discard (archive);
 	check_original (path, saved, size);
 	check_entry (entry, "initial data");
+}
+
+/* ZIP_TRUNCATE stages a replacement: failures and discards keep the original */
+static void check_failed_truncate(const char *path, const uint8_t *saved, size_t size, enum append_fault fault) {
+	zip_t *archive = zip_open (path, ZIP_CREATE | ZIP_TRUNCATE, NULL);
+	CHECK (archive);
+	CHECK (zip_get_num_files (archive) == 0);
+	check_original (path, saved, size);
+	CHECK (add_text (archive, "replacement", "will not be published") == 0);
+	if (fault == DIRECTORY_WRITE) {
+		writes_before_fault = 0;
+		fault_stream = archive->fp;
+	} else if (fault == OUTPUT_CLOSE) {
+		fault_close = archive->fp;
+	}
+	if (fault != PAYLOAD_WRITE) {
+		CHECK (zip_close (archive) == -1);
+		CHECK (!fault_stream && !fault_close);
+	}
+	check_original (path, saved, size);
+	zip_discard (archive);
+	check_original (path, saved, size);
+}
+
+/* A new archive exists only once its close succeeds */
+static void check_failed_create(const char *path, enum append_fault fault) {
+	zip_t *archive = zip_open (path, ZIP_CREATE | ZIP_EXCL, NULL);
+	CHECK (archive);
+	CHECK (add_text (archive, "new", "will not be published") == 0);
+	if (fault == DIRECTORY_WRITE) {
+		writes_before_fault = 0;
+		fault_stream = archive->fp;
+	} else if (fault == OUTPUT_CLOSE) {
+		fault_close = archive->fp;
+	}
+	if (fault != PAYLOAD_WRITE) {
+		CHECK (zip_close (archive) == -1);
+		CHECK (!fault_stream && !fault_close);
+	}
+	zip_discard (archive);
+	CHECK (access (path, F_OK) != 0 && errno == ENOENT);
 }
 
 int main(void) {
@@ -142,6 +187,13 @@ int main(void) {
 	check_failed_append (path, original, size, PAYLOAD_WRITE);
 	check_failed_append (path, original, size, DIRECTORY_WRITE);
 	check_failed_append (path, original, size, OUTPUT_CLOSE);
+	/* PAYLOAD_WRITE here means discarding without a failed close */
+	check_failed_truncate (path, original, size, PAYLOAD_WRITE);
+	check_failed_truncate (path, original, size, DIRECTORY_WRITE);
+	check_failed_truncate (path, original, size, OUTPUT_CLOSE);
+	check_failed_create (other, PAYLOAD_WRITE);
+	check_failed_create (other, DIRECTORY_WRITE);
+	check_failed_create (other, OUTPUT_CLOSE);
 
 	archive = zip_open (path, ZIP_CREATE, NULL);
 	CHECK (archive);
@@ -189,6 +241,24 @@ int main(void) {
 	CHECK (rename (other, path) == 0);
 	CHECK (zip_close (archive) == -1);
 	check_original (path, original, size);
+	zip_discard (archive);
+	check_original (path, original, size);
+
+	/* A successful truncation replaces the contents and keeps the mode. A
+	 * second hard link keeps the old contents, as with unlink and create. */
+	CHECK (chmod (path, 0640) == 0);
+	CHECK (link (path, other) == 0);
+	archive = zip_open (path, ZIP_CREATE | ZIP_TRUNCATE, NULL);
+	CHECK (archive);
+	CHECK (add_text (archive, "only", "replaced") == 0);
+	CHECK (zip_close (archive) == 0);
+	check_original (other, original, size);
+	CHECK (unlink (other) == 0);
+	CHECK (stat (path, &mode) == 0 && (mode.st_mode & 0777) == 0640);
+	archive = zip_open (path, ZIP_RDONLY, NULL);
+	CHECK (archive && zip_get_num_files (archive) == 1);
+	check_entry (zip_fopen_index (archive, 0, 0), "replaced");
+	CHECK (zip_close (archive) == 0);
 
 	CHECK (unlink (path) == 0);
 	CHECK (rmdir (dir) == 0); /* No failed transaction left a staging file. */

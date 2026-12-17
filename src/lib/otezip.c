@@ -802,6 +802,8 @@ int otezip_set_limits(zip_t *za, const otezip_limits *limits) {
 	return 0;
 }
 
+static int otezip_archive_free(zip_t *za);
+
 zip_t *zip_open(const char *path, int flags, int *errorp) {
 	zip_t *za = (zip_t *)calloc (1, sizeof (zip_t));
 	const char *mode;
@@ -839,13 +841,9 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 			free (za);
 			return NULL;
 		}
-		if (exists && ! (flags & ZIP_TRUNCATE)) {
-			/* Open existing for append */
-			mode = "r+b";
-		} else {
-			/* Create new or truncate */
-			mode = "w+b";
-		}
+		/* Existing archives are staged and published on close, also when
+		 * truncated; new ones are created exclusively under their name. */
+		mode = exists? "r+b": "w+b";
 		za->mode = 1; /* write mode */
 		za->next_index = 0;
 	} else {
@@ -853,15 +851,21 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 		mode = "rb";
 		za->mode = 0;
 	}
-	int append = za->mode == 1 && exists && !(flags & ZIP_TRUNCATE);
-	if (flags & ZIP_TRUNCATE && za->mode == 1) {
+	int truncate = za->mode == 1 && exists && (flags & ZIP_TRUNCATE);
+#ifdef __wasi__
+	/* No staged transactions here: truncate by replacing the file */
+	if (truncate) {
 		unlink (path);
+		exists = truncate = 0;
+		mode = "w+b";
 	}
+#endif
+	int append = za->mode == 1 && exists;
 
 	FILE *fp;
 	if (append) {
 		fp = otezip_open_append (path);
-	} else if (mode[0] == 'w' && !(flags & ZIP_TRUNCATE)) {
+	} else if (mode[0] == 'w') {
 		fp = otezip_open_new_zip (path);
 	} else {
 		fp = fopen (path, mode);
@@ -886,27 +890,36 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 	otezip_input_init (input);
 	za->input = input;
 	za->fp = fp;
-	if (append && otezip_append_snapshot (input, path) != 0) {
+	if ((append && otezip_append_snapshot (input, path, truncate) != 0) ||
+		(za->mode == 1 && !append && otezip_track_created (input, path) != 0)) {
 		if (errorp) {
 			*errorp = ZIP_ER_OPEN;
 		}
-		za->mode = 0;
-		zip_close (za);
+		otezip_archive_free (za);
 		return NULL;
 	}
-	if (!append) {
+	if (truncate) {
+		/* Stage an empty archive; the original stays until close */
+		if (otezip_stage_append (za, 0) != 0) {
+			if (errorp) {
+				*errorp = ZIP_ER_OPEN;
+			}
+			otezip_archive_free (za);
+			return NULL;
+		}
+		za->write_offset = 0;
+	} else if (!append) {
 		int64_t size = otezip_seek (fp, 0, SEEK_END) == 0? otezip_tell (fp): -1;
 		if (size < 0) {
 			if (errorp) {
 				*errorp = ZIP_ER_READ;
 			}
-			za->mode = 0;
-			zip_close (za);
+			otezip_archive_free (za);
 			return NULL;
 		}
 		input->size = (uint64_t)size;
 	}
-	if (za->mode == 0 || append) {
+	if (za->mode == 0 || (append && !truncate)) {
 		/* Load central directory for existing archive */
 		uint32_t cd_ofs = 0;
 		int load_result = otezip_load_central (za, &cd_ofs);
@@ -923,8 +936,7 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 			}
 			/* Never finalize a half-loaded archive: entries may lack names and
 			 * writing a central directory would corrupt the existing file */
-			za->mode = 0;
-			zip_close (za);
+			otezip_archive_free (za);
 			return NULL;
 		}
 
@@ -933,8 +945,7 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 				if (errorp) {
 					*errorp = ZIP_ER_OPEN;
 				}
-				za->mode = 0;
-				zip_close (za);
+				otezip_archive_free (za);
 				return NULL;
 			}
 			za->next_index = za->n_entries;
@@ -1172,39 +1183,59 @@ static int otezip_finalize_archive(zip_t *za) {
 	return otezip_truncate_here (za->fp);
 }
 
+/* Releases the handle without writing anything. Staged changes and new
+ * archives that were never completed are removed. */
+static int otezip_archive_free(zip_t *za) {
+	int ret = 0;
+	if (za->input) {
+		/* Readers can outlive the archive. Release the append lock now,
+		 * while their reference keeps the staged input available. */
+		otezip_append *append = za->input->append;
+		if (append && za->input->refs > 1) {
+			otezip_append_unlock (append);
+		}
+		ret = otezip_input_close (za->input);
+	}
+	for (zip_uint64_t i = 0; i < za->n_entries; i++) {
+		free (za->entries[i].name);
+	}
+	free (za->entries);
+	free (za);
+	return ret;
+}
+
 int zip_close(zip_t *za) {
 	if (!otezip_is_valid (za)) {
 		free (za);
 		return -1;
 	}
-	/* Finalize archive if in write mode */
-	int finalize_ret = 0;
-	otezip_append *append = za->input->append;
-	int changed = !append || za->write_offset != append->original_offset;
-	if (za->mode == 1 && (changed || za->write_failed)) {
-		finalize_ret = otezip_finalize_archive (za);
-		if (finalize_ret == 0 && append) {
-			finalize_ret = otezip_publish_append (za);
+	if (za->mode == 1) {
+		otezip_append *append = za->input->append;
+		int created = append && append->created;
+		int changed = !append || created || append->replace ||
+			za->write_offset != append->original_offset;
+		if (changed || za->write_failed) {
+			/* On failure the handle stays open, as in libzip: retry, or
+			 * zip_discard to drop the changes. */
+			if (otezip_finalize_archive (za) != 0 ||
+				(created && otezip_close_created (za) != 0) ||
+				(append && !created && otezip_publish_append (za) != 0)) {
+				return -1;
+			}
+		}
+		if (created) {
+			/* Complete: keep the new archive */
+			free (append->stage);
+			append->stage = NULL;
 		}
 	}
-	/* Readers can outlive the archive. Release the append lock at close,
-	 * while their reference keeps the staged input available. */
-	if (append && za->input->refs > 1) {
-		otezip_append_unlock (append);
-	}
+	return otezip_archive_free (za);
+}
 
-	if (otezip_input_close (za->input) != 0 && finalize_ret == 0) {
-		finalize_ret = -1;
+void zip_discard(zip_t *za) {
+	if (za) {
+		otezip_archive_free (za);
 	}
-	zip_uint64_t i;
-	for (i = 0; i < za->n_entries; i++) {
-		if (za->entries[i].name) {
-			free (za->entries[i].name);
-		}
-	}
-	free (za->entries);
-	free (za);
-	return finalize_ret;
 }
 
 zip_uint64_t zip_get_num_files(zip_t *za) {
@@ -1551,7 +1582,7 @@ zip_t *zip_open_from_source(zip_source_t *src, int flags, zip_error_t *error) {
 			} else {
 				code = ret == OTEZIP_ERR_INCONS? ZIP_ER_INCONS: ZIP_ER_READ;
 				input->source = NULL;
-				zip_close (za);
+				otezip_archive_free (za);
 				za = NULL;
 			}
 		} else {

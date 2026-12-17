@@ -553,6 +553,27 @@ test_gunzip_keeps_destination() {
     fini
 }
 test_gunzip_keeps_destination || exit 1
+
+# One missing input aborts -c and -a without touching the archive
+test_failed_commands_write_nothing() {
+    init
+    echo "[***] Testing that failed -c and -a write nothing"
+    $MZ -c old.zip hello.txt >/dev/null || error "could not create old.zip"
+    cp old.zip saved.zip
+    for mode in -c -a; do
+        $MZ $mode old.zip world.txt missing.txt >/dev/null 2>&1 &&
+            error "$mode with a missing input succeeded"
+        cmp -s old.zip saved.zip || error "$mode with a missing input changed the archive"
+    done
+    $MZ -c new.zip world.txt missing.txt >/dev/null 2>&1 &&
+        error "-c of a new archive with a missing input succeeded"
+    [ -e new.zip ] && error "-c with a missing input left a new archive"
+    ls -a | grep -q '\.otezip-' && error "a failed command left a staging file"
+    $MZ -c old.zip world.txt >/dev/null || error "-c over an existing archive failed"
+    [ "$($MZ -l old.zip)" = "  0  world.txt" ] || error "-c did not replace the archive contents"
+    fini
+}
+test_failed_commands_write_nothing || exit 1
 test_write_error_cleanup || exit 1
 test_fifo_target || exit 1
 test_gunzip || exit 1

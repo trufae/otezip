@@ -146,12 +146,13 @@ static int create_or_add_files(const char *path, char **files, int num_files, in
 
 	otezip_set_legacy_codecs (za, g_legacy_codecs);
 	if (otezip_set_default_method (za, compression_method) != 0) {
-		zip_close (za);
+		zip_discard (za);
 		return 1;
 	}
 
+	/* One failed input aborts the whole command: nothing is written */
 	int failures = 0;
-	for (int i = 0; i < num_files; i++) {
+	for (int i = 0; i < num_files && !failures; i++) {
 		const char *filename = files[i];
 
 		/* Open file to read content */
@@ -212,7 +213,8 @@ static int create_or_add_files(const char *path, char **files, int num_files, in
 		zip_int64_t idx = zip_file_add (za, base_name, src, 0);
 		if (idx < 0) {
 			fprintf (stderr, "Failed to add file to archive: %s\n", filename);
-			/* Source buffer is already freed in case of failure */
+			/* A failed add leaves the source, and its buffer, to us */
+			zip_source_free (src);
 			failures++;
 			continue;
 		}
@@ -223,12 +225,15 @@ static int create_or_add_files(const char *path, char **files, int num_files, in
 		printf ("Added: %s (%ld bytes)\n", base_name, file_size);
 	}
 
-	/* Close and finalize the zip file */
-	if (zip_close (za) != 0) {
-		fprintf (stderr, "Failed to write %s\n", path);
-		failures++;
+	if (!failures && zip_close (za) == 0) {
+		return 0;
 	}
-	return failures? 1: 0;
+	if (!failures) {
+		fprintf (stderr, "Failed to write %s\n", path);
+	}
+	zip_discard (za);
+	fprintf (stderr, "No changes written to %s\n", path);
+	return 1;
 }
 
 /* Normalize a zip entry name into 'out'. Return 0 on success, -1 on invalid path. */

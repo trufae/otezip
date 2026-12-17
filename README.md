@@ -57,6 +57,8 @@ Treat an entry as verified after its final successful read. Set extraction limit
 
 To select the compression method for new entries, call `otezip_set_default_method` before adding them. If the requested encoding does not reduce the entry size, the writer can fall back to STORE.
 
+Changes to an existing archive, including `ZIP_TRUNCATE`, are staged beside it and replace it only when `zip_close` succeeds. As in libzip, a failed `zip_close` keeps the archive open: call `zip_discard` to drop the changes, which keeps the original file or removes a new one. Unlike libzip, closing a new archive without entries writes an empty ZIP.
+
 ## Format support
 
 The default configuration reads and writes single-disk ZIP32 archives using STORE (method 0) and DEFLATE (method 8). It also extracts Apple LZFSE entries (method 99), including LZVN and both versions of LZFSE blocks. The reader supports data descriptors. Encrypted entries, ZIP64 records, and data following the ZIP comment are unsupported.

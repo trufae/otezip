@@ -6,6 +6,7 @@
  *
  *   zip_open           (read/write)
  *   zip_close
+ *   zip_discard
  *   zip_get_num_files
  *   zip_name_locate
  *   zip_fopen_index    (opens an entry for reading via zip_fread)
@@ -202,7 +203,14 @@ extern "C" {
 zip_t *        zip_open          (const char *path, int flags, int *errorp);
 /* Open a read-only buffer. On success the archive owns src. */
 zip_t *        zip_open_from_source(zip_source_t *src, int flags, zip_error_t *error);
+/* Writes the changes and frees the archive. Changes to an existing archive,
+ * including ZIP_TRUNCATE, replace it only here; a new archive with no
+ * entries is still written as an empty ZIP (libzip removes it instead).
+ * On failure the archive stays open, as in libzip: call zip_discard. */
 int            zip_close         (zip_t *za);
+/* Frees the archive without writing: an existing file keeps its contents
+ * and a new one is removed. */
+void           zip_discard       (zip_t *za);
 
 zip_uint64_t   zip_get_num_files (zip_t *za);
 zip_int64_t    zip_name_locate   (zip_t *za, const char *fname, zip_flags_t flags);
