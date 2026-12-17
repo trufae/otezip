@@ -32,6 +32,8 @@ Extraction skips existing destinations unless `-f` is set. Both modes publish fi
 
 ## Library
 
+Add `src/include` to the include path and link `libotezip.a` (Make builds it in `out/default`), or use `otezip_dep` from Meson. Code written for the bare names `<zip.h>` and `<zlib.h>` can add `src/include/otezip` too, or use `otezip_compat_dep`; that path shadows the system zlib. The declarations have C linkage for C++ callers.
+
 ```c
 #include <otezip/zip.h>
 

@@ -233,10 +233,6 @@ int            zip_stat          (zip_t *za, const char *fname, zip_flags_t flag
 int            zip_stat_index    (zip_t *za, zip_uint64_t index, zip_flags_t flags, zip_stat_t *st);
 void           zip_stat_init     (zip_stat_t *st);
 
-#ifdef __cplusplus
-} /* extern "C" */
-#endif
-
 typedef struct {
     uint64_t max_total_output;
     uint64_t max_buffered_bytes;
@@ -279,5 +275,9 @@ int otezip_method_info_at(size_t index, otezip_method_info *info);
 /* Returns the OTEZIP_METHOD_* value of a writable method's name, or -1 if
  * the name is unknown or the method is not built in. */
 int otezip_method_from_string(const char *method_name);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
 
 #endif /* OTEZIP_H_ */

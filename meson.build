@@ -19,7 +19,11 @@ endif
 
 # Brotli is its own object so core edits do not recompile the vendor code
 otezip_src = files('src/lib/otezip.c', 'src/lib/brotli/otezip_brotli.c')
-otezip_inc = include_directories('src/include/otezip')
+# Consumers include <otezip/zip.h> and <otezip/zlib.h>. Code that uses the
+# bare names <zip.h> or <zlib.h> opts in with otezip_compat_dep, so the
+# default never shadows a system zlib.
+otezip_inc = include_directories('src/include')
+otezip_compat_inc = include_directories('src/include', 'src/include/otezip')
 
 otezip_lib = static_library('otezip',
   otezip_src,
@@ -34,13 +38,29 @@ otezip_dep = declare_dependency(
   include_directories: otezip_inc
 )
 
+otezip_compat_dep = declare_dependency(
+  link_with: otezip_lib,
+  include_directories: otezip_compat_inc
+)
+
 # Build the otezip executable
 executable('otezip',
   'src/main.c',
-  link_with: otezip_lib,
-  include_directories: otezip_inc,
+  dependencies: otezip_dep,
   install: false
 )
+
+# Downstream clients of the headers, as C99 and, when available, C++
+test('consumer-c', executable('consumer-c', 'test/consumer/client.c',
+  dependencies: otezip_dep, build_by_default: false))
+test('consumer-bare', executable('consumer-bare', 'test/consumer/client.c',
+  c_args: ['-DOTEZIP_BARE_INCLUDES'], dependencies: otezip_compat_dep, build_by_default: false))
+test('consumer-shadow', executable('consumer-shadow', 'test/consumer/shadow.c',
+  dependencies: otezip_dep, build_by_default: false))
+if add_languages('cpp', required: false, native: false)
+  test('consumer-cpp', executable('consumer-cpp', 'test/consumer/client.cpp',
+    dependencies: otezip_dep, build_by_default: false))
+endif
 
 # For subproject usage
 otezip_subproject = true

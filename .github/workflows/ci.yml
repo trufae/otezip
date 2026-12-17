@@ -37,6 +37,7 @@ jobs:
       - name: Test meson build
         run: |
           meson setup mbuild && ninja -C mbuild
+          meson test -C mbuild --print-errorlogs
           python3 test/test_cli_create.py mbuild/otezip
           test "$(mbuild/otezip -v)" = "$(./otezip -v)"
 
