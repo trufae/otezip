@@ -1,7 +1,9 @@
 #!/bin/sh
-# Builds each OTEZIP_ENABLE_* switch off, a STORE-only build and the default
-# build with -Werror, then checks that help, -z selection, the method IDs
-# written and the library's codec symbols all follow the switches.
+# Builds each OTEZIP_ENABLE_* switch off, a STORE-only build, the default
+# build and one without the zlib alias macros with -Werror, then checks that
+# help, -z selection, the method IDs written and the library's codec
+# symbols follow the switches, and that every build exports only listed
+# symbols (all of them when every codec is in).
 # Run from the repository root: make test-features
 
 ROOT=$(pwd)
@@ -29,7 +31,7 @@ enabled() {
 check_config() {
 	CONFIG=$1
 	OFF=$2
-	defs=""
+	defs=$3
 	for f in $OFF; do
 		defs="$defs -DOTEZIP_ENABLE_$f=0"
 	done
@@ -81,7 +83,7 @@ check_config() {
 	gzip -c text.txt > text.gz && $MZ -d text.gz out.txt >/dev/null &&
 		cmp -s out.txt text.txt || fail "gunzip failed"
 
-	# Disabled codecs are left out of the library
+	# Disabled codecs are left out of the library (codecs are local symbols)
 	if command -v nm >/dev/null 2>&1; then
 		nm "$out/libotezip.a" 2>/dev/null > syms.txt
 		grep -q "otezip_inflate$" syms.txt || fail "zlib API missing"
@@ -89,17 +91,22 @@ check_config() {
 			BROTLI:otezip_vendor_BrotliDecoderCreateInstance; do
 			sym=${pair#*:}
 			have=0
-			grep -q " T _*$sym$" syms.txt && have=1
+			grep -q " [Tt] _*$sym$" syms.txt && have=1
 			want=0
 			enabled ${pair%%:*} && want=1
 			[ $have = $want ] || fail "symbol $sym present: $have, expected $want"
 		done
 	fi
 	cd "$ROOT" || exit 1
+	subset=--subset
+	[ -z "$OFF" ] && subset=
+	sh test/check_exports.sh "$out/libotezip.a" $subset >"$TMP/exports.log" ||
+		{ cat "$TMP/exports.log"; fail "export check failed"; }
 	echo "ok   $CONFIG"
 }
 
 check_config default ""
+check_config no-zlib-aliases "" "-DOTEZIP_ZLIB_NO_LEGACY_NAMES"
 for f in $ALL; do
 	check_config "no-$(echo $f | tr A-Z a-z)" "$f"
 done

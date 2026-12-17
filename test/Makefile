@@ -17,14 +17,17 @@ all: $(OTEZIP_CLI) consumer
 # from the explicit compatibility path src/include/otezip.
 consumer: $(OTEZIP_LIB)
 	@sh consumer/check_symbols.sh
+	@sh check_exports.sh $(OTEZIP_LIB)
 	@mkdir -p $(CONSUMER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(OTEZIP_ROOT)/src/include -o $(CONSUMER)/client_c consumer/client.c $(OTEZIP_LIB) $(LDFLAGS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DOTEZIP_BARE_INCLUDES -I$(OTEZIP_ROOT)/src/include/otezip \
 		-o $(CONSUMER)/client_bare consumer/client.c $(OTEZIP_LIB) $(LDFLAGS)
 	$(CXX) $(CPPFLAGS) $(filter-out $(C_ONLY_FLAGS),$(CFLAGS)) -I$(OTEZIP_ROOT)/src/include \
 		-o $(CONSUMER)/client_cpp consumer/client.cpp $(OTEZIP_LIB) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DOTEZIP_ZLIB_NO_LEGACY_NAMES -I$(OTEZIP_ROOT)/src/include \
+		-o $(CONSUMER)/client_no_aliases consumer/client.c $(OTEZIP_LIB) $(LDFLAGS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(OTEZIP_ROOT)/src/include -o $(CONSUMER)/shadow consumer/shadow.c
-	@$(CONSUMER)/client_c && $(CONSUMER)/client_bare && $(CONSUMER)/client_cpp
+	@$(CONSUMER)/client_c && $(CONSUMER)/client_bare && $(CONSUMER)/client_cpp && $(CONSUMER)/client_no_aliases
 
 clean:
 	rm -rf tmp

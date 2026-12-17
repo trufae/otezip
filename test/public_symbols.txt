@@ -1,0 +1,47 @@
+# Symbols libotezip.a may export. Everything else is static. Vendored
+# Brotli symbols carry the otezip_vendor_ prefix and are allowed as a group;
+# otezip_brotli_* connect otezip.o to the separately built Brotli object.
+otezip_brotli_compress
+otezip_brotli_decoder_free
+otezip_brotli_decoder_new
+otezip_brotli_decoder_run
+otezip_deflate
+otezip_deflateEnd
+otezip_deflateInit2
+otezip_deflateInit2_
+otezip_ignore_zipbomb
+otezip_inflate
+otezip_inflateEnd
+otezip_inflateInit2
+otezip_inflateInit2_
+otezip_max_expansion_ratio
+otezip_max_expansion_slack
+otezip_method_from_string
+otezip_method_info_at
+otezip_method_is_supported
+otezip_set_default_method
+otezip_set_legacy_codecs
+otezip_set_limits
+otezip_set_verify_crc
+otezip_verify_crc
+zip_add
+zip_close
+zip_discard
+zip_fclose
+zip_file_add
+zip_file_replace
+zip_fopen_index
+zip_fread
+zip_get_name
+zip_get_num_files
+zip_name_locate
+zip_open
+zip_open_from_source
+zip_replace
+zip_set_file_compression
+zip_source_buffer
+zip_source_buffer_create
+zip_source_free
+zip_stat
+zip_stat_index
+zip_stat_init

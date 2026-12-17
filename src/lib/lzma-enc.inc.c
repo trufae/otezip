@@ -65,13 +65,10 @@ extern "C" {
 
 /* Forward declarations */
 /* Compression */
-int lzmaInit(z_stream *strm, int level);
-int lzmaCompress(z_stream *strm, int flush);
-int lzmaEnd(z_stream *strm);
+static int lzmaInit(z_stream *strm, int level);
+static int lzmaCompress(z_stream *strm, int flush);
+static int lzmaEnd(z_stream *strm);
 
-/* Helpers for zlib compatibility layer */
-int lzmaCompressInit2(z_stream *strm, int level, int windowBits, int memLevel, int strategy);
-int lzmaCompressInit2_(z_stream *strm, int level, int windowBits, int memLevel, int strategy, const char *version, int stream_size);
 
 #ifdef __cplusplus
 }
@@ -139,7 +136,7 @@ static int simple_lzma_compress(const uint8_t *src, size_t src_size, uint8_t *ds
 /* --- LZMA API Implementation --- */
 
 /* Initialize a compression stream */
-int lzmaInit(z_stream *strm, int level) {
+static int lzmaInit(z_stream *strm, int level) {
 	if (!strm) {
 		return Z_STREAM_ERROR;
 	}
@@ -194,7 +191,7 @@ int lzmaInit(z_stream *strm, int level) {
 }
 
 /* Compress data using LZMA format */
-int lzmaCompress(z_stream *strm, int flush) {
+static int lzmaCompress(z_stream *strm, int flush) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -279,7 +276,7 @@ int lzmaCompress(z_stream *strm, int flush) {
 }
 
 /* End a compression stream */
-int lzmaEnd(z_stream *strm) {
+static int lzmaEnd(z_stream *strm) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -297,20 +294,8 @@ int lzmaEnd(z_stream *strm) {
 	return Z_OK;
 }
 
-/* --- zlib compatibility layer --- */
 
-int lzmaCompressInit2(z_stream *strm, int level, int windowBits, int memLevel, int strategy) {
-	(void)windowBits; /* Unused */
-	(void)memLevel; /* Unused */
-	(void)strategy; /* Unused */
-	return lzmaInit (strm, level);
-}
 
-int lzmaCompressInit2_(z_stream *strm, int level, int windowBits, int memLevel, int strategy, const char *version, int stream_size) {
-	(void)version; /* Unused */
-	(void)stream_size; /* Unused */
-	return lzmaCompressInit2 (strm, level, windowBits, memLevel, strategy);
-}
 
 #endif /* OTEZIP_ENABLE_LZMA */
 #endif /* MLZMA_ENC_H */

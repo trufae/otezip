@@ -8,6 +8,9 @@
 int main(void) {
 	uint8_t out[16];
 	int failed = 0;
+	/* The stream entry points are private to the including file */
+	(void)lzfseInit, (void)lzfseCompress, (void)lzfseEnd;
+	(void)lzfseDecompressInit, (void)lzfseDecompress, (void)lzfseDecompressEnd;
 
 	/* Raw block whose length 0xfffffffb wraps "len + 5" to 0 in 32 bits */
 	static const uint8_t wrap[] = { 0x06, 0xfb, 0xff, 0xff, 0xff, 0x01, 0x02, 0x03 };

@@ -63,13 +63,10 @@ extern "C" {
 
 /* Forward declarations */
 /* Decompression */
-int lzmaDecompressInit(z_stream *strm);
-int lzmaDecompress(z_stream *strm, int flush);
-int lzmaDecompressEnd(z_stream *strm);
+static int lzmaDecompressInit(z_stream *strm);
+static int lzmaDecompress(z_stream *strm, int flush);
+static int lzmaDecompressEnd(z_stream *strm);
 
-/* Helpers for zlib compatibility layer */
-int lzmaDecompressInit2(z_stream *strm, int windowBits);
-int lzmaDecompressInit2_(z_stream *strm, int windowBits, const char *version, int stream_size);
 
 #ifdef __cplusplus
 }
@@ -128,7 +125,7 @@ static int lzma_stage(z_stream *strm, lzma_decompress_context *ctx, uint32_t nee
 /* --- LZMA API Implementation --- */
 
 /* Initialize a decompression stream */
-int lzmaDecompressInit(z_stream *strm) {
+static int lzmaDecompressInit(z_stream *strm) {
 	if (!strm) {
 		return Z_STREAM_ERROR;
 	}
@@ -143,7 +140,7 @@ int lzmaDecompressInit(z_stream *strm) {
 }
 
 /* Decompress data using LZMA format */
-int lzmaDecompress(z_stream *strm, int flush) {
+static int lzmaDecompress(z_stream *strm, int flush) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -211,7 +208,7 @@ int lzmaDecompress(z_stream *strm, int flush) {
 }
 
 /* End a decompression stream */
-int lzmaDecompressEnd(z_stream *strm) {
+static int lzmaDecompressEnd(z_stream *strm) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -220,18 +217,8 @@ int lzmaDecompressEnd(z_stream *strm) {
 	return Z_OK;
 }
 
-/* --- zlib compatibility layer --- */
 
-int lzmaDecompressInit2(z_stream *strm, int windowBits) {
-	(void)windowBits; /* Unused */
-	return lzmaDecompressInit (strm);
-}
 
-int lzmaDecompressInit2_(z_stream *strm, int windowBits, const char *version, int stream_size) {
-	(void)version; /* Unused */
-	(void)stream_size; /* Unused */
-	return lzmaDecompressInit2 (strm, windowBits);
-}
 
 #endif /* OTEZIP_ENABLE_LZMA */
 #endif /* MLZMA_DEC_H */

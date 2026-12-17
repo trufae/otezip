@@ -106,20 +106,15 @@ extern "C" {
 
 /* Forward declarations */
 /* Compression */
-int zstdInit(z_stream *strm, int level);
-int zstdCompress(z_stream *strm, int flush);
-int zstdEnd(z_stream *strm);
+static int zstdInit(z_stream *strm, int level);
+static int zstdCompress(z_stream *strm, int flush);
+static int zstdEnd(z_stream *strm);
 
 /* Decompression */
-int zstdDecompressInit(z_stream *strm);
-int zstdDecompress(z_stream *strm, int flush);
-int zstdDecompressEnd(z_stream *strm);
+static int zstdDecompressInit(z_stream *strm);
+static int zstdDecompress(z_stream *strm, int flush);
+static int zstdDecompressEnd(z_stream *strm);
 
-/* Helpers for zlib compatibility layer */
-int zstdCompressInit2(z_stream *strm, int level, int windowBits, int memLevel, int strategy);
-int zstdDecompressInit2(z_stream *strm, int windowBits);
-int zstdCompressInit2_(z_stream *strm, int level, int windowBits, int memLevel, int strategy, const char *version, int stream_size);
-int zstdDecompressInit2_(z_stream *strm, int windowBits, const char *version, int stream_size);
 
 #ifdef __cplusplus
 }
@@ -177,7 +172,7 @@ static int decompress_block(const uint8_t *src, size_t src_size, uint8_t *dst, s
 /* --- Zstandard API Implementation --- */
 
 /* Initialize a compression stream */
-int zstdInit(z_stream *strm, int level) {
+static int zstdInit(z_stream *strm, int level) {
 	if (!strm) {
 		return Z_STREAM_ERROR;
 	}
@@ -225,7 +220,7 @@ int zstdInit(z_stream *strm, int level) {
 }
 
 /* Compress data using Zstandard format */
-int zstdCompress(z_stream *strm, int flush) {
+static int zstdCompress(z_stream *strm, int flush) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -388,7 +383,7 @@ int zstdCompress(z_stream *strm, int flush) {
 }
 
 /* End a compression stream */
-int zstdEnd(z_stream *strm) {
+static int zstdEnd(z_stream *strm) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -410,7 +405,7 @@ int zstdEnd(z_stream *strm) {
 }
 
 /* Initialize a decompression stream */
-int zstdDecompressInit(z_stream *strm) {
+static int zstdDecompressInit(z_stream *strm) {
 	if (!strm) {
 		return Z_STREAM_ERROR;
 	}
@@ -450,7 +445,7 @@ int zstdDecompressInit(z_stream *strm) {
 }
 
 /* Decompress data using Zstandard format */
-int zstdDecompress(z_stream *strm, int flush) {
+static int zstdDecompress(z_stream *strm, int flush) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -679,7 +674,7 @@ int zstdDecompress(z_stream *strm, int flush) {
 }
 
 /* End a decompression stream */
-int zstdDecompressEnd(z_stream *strm) {
+static int zstdDecompressEnd(z_stream *strm) {
 	if (!strm || !strm->state) {
 		return Z_STREAM_ERROR;
 	}
@@ -700,31 +695,10 @@ int zstdDecompressEnd(z_stream *strm) {
 	return Z_OK;
 }
 
-/* --- zlib compatibility layer --- */
 
-int zstdCompressInit2(z_stream *strm, int level, int windowBits, int memLevel, int strategy) {
-	(void)windowBits; /* Unused */
-	(void)memLevel; /* Unused */
-	(void)strategy; /* Unused */
-	return zstdInit (strm, level);
-}
 
-int zstdDecompressInit2(z_stream *strm, int windowBits) {
-	(void)windowBits; /* Unused */
-	return zstdDecompressInit (strm);
-}
 
-int zstdCompressInit2_(z_stream *strm, int level, int windowBits, int memLevel, int strategy, const char *version, int stream_size) {
-	(void)version; /* Unused */
-	(void)stream_size; /* Unused */
-	return zstdCompressInit2 (strm, level, windowBits, memLevel, strategy);
-}
 
-int zstdDecompressInit2_(z_stream *strm, int windowBits, const char *version, int stream_size) {
-	(void)version; /* Unused */
-	(void)stream_size; /* Unused */
-	return zstdDecompressInit2 (strm, windowBits);
-}
 
 #endif /* MZSTD_IMPLEMENTATION */
 #endif /* MZSTD_H */

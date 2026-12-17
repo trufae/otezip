@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "../include/otezip/zlib.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,7 +31,7 @@ static size_t lzfse_write_raw_block(const uint8_t *in, size_t in_sz, uint8_t *ou
 	return 5 + in_sz;
 }
 
-size_t lzfse_compress(const void *in, size_t in_sz, void *out, size_t out_cap) {
+static size_t lzfse_compress(const void *in, size_t in_sz, void *out, size_t out_cap) {
 	return lzfse_write_raw_block (in, in_sz, out, out_cap);
 }
 
@@ -48,7 +49,7 @@ static size_t lzfse_decode_raw_block(const uint8_t *src, size_t src_sz, uint8_t 
 	return len;
 }
 
-size_t lzfse_decompress(const void *in, size_t in_sz, void *out, size_t out_cap) {
+static size_t lzfse_decompress(const void *in, size_t in_sz, void *out, size_t out_cap) {
 	return out_cap? lzfse_decode_raw_block (in, in_sz, out, out_cap): 0;
 }
 
@@ -61,7 +62,7 @@ static inline int lzfse__map_result(size_t produced, int flush) {
 }
 
 /* ---------------- Compression wrappers ---------------- */
-int lzfseInit(z_stream *strm, int level) {
+static int lzfseInit(z_stream *strm, int level) {
 	(void)level; /* lzfse_min has no level tuning */
 	if (!strm) {
 		return Z_STREAM_ERROR;
@@ -71,7 +72,7 @@ int lzfseInit(z_stream *strm, int level) {
 	return Z_OK;
 }
 
-int lzfseCompress(z_stream *strm, int flush) {
+static int lzfseCompress(z_stream *strm, int flush) {
 	if (!strm || !strm->next_out || !strm->next_in) {
 		return Z_STREAM_ERROR;
 	}
@@ -97,13 +98,13 @@ int lzfseCompress(z_stream *strm, int flush) {
 	return lzfse__map_result (produced, flush);
 }
 
-int lzfseEnd(z_stream *strm) {
+static int lzfseEnd(z_stream *strm) {
 	(void)strm; /* nothing to free */
 	return Z_OK;
 }
 
 /* ---------------- Decompression wrappers ---------------- */
-int lzfseDecompressInit(z_stream *strm) {
+static int lzfseDecompressInit(z_stream *strm) {
 	if (!strm) {
 		return Z_STREAM_ERROR;
 	}
@@ -112,7 +113,7 @@ int lzfseDecompressInit(z_stream *strm) {
 	return Z_OK;
 }
 
-int lzfseDecompress(z_stream *strm, int flush) {
+static int lzfseDecompress(z_stream *strm, int flush) {
 	if (!strm || (!strm->next_out && strm->avail_out)) {
 		return Z_STREAM_ERROR;
 	}
@@ -133,35 +134,14 @@ int lzfseDecompress(z_stream *strm, int flush) {
 	return lzfse__map_result (produced, flush);
 }
 
-int lzfseDecompressEnd(z_stream *strm) {
+static int lzfseDecompressEnd(z_stream *strm) {
 	(void)strm;
 	return Z_OK;
 }
 
-/* ---------------- «Init2» convenience aliases ---------------- */
-int lzfseCompressInit2(z_stream *strm, int level, int windowBits, int memLevel, int strategy) {
-	(void)windowBits;
-	(void)memLevel;
-	(void)strategy;
-	return lzfseInit (strm, level);
-}
 
-int lzfseDecompressInit2(z_stream *strm, int windowBits) {
-	(void)windowBits;
-	return lzfseDecompressInit (strm);
-}
 
-int lzfseCompressInit2_(z_stream *strm, int level, int windowBits, int memLevel, int strategy, const char *version, int stream_size) {
-	(void)version;
-	(void)stream_size;
-	return lzfseCompressInit2 (strm, level, windowBits, memLevel, strategy);
-}
 
-int lzfseDecompressInit2_(z_stream *strm, int windowBits, const char *version, int stream_size) {
-	(void)version;
-	(void)stream_size;
-	return lzfseDecompressInit2 (strm, windowBits);
-}
 
 #ifdef __cplusplus
 }

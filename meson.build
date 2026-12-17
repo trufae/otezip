@@ -58,6 +58,8 @@ test('consumer-c', executable('consumer-c', 'test/consumer/client.c',
   dependencies: otezip_dep, build_by_default: false))
 test('consumer-bare', executable('consumer-bare', 'test/consumer/client.c',
   c_args: ['-DOTEZIP_BARE_INCLUDES'], dependencies: otezip_compat_dep, build_by_default: false))
+test('consumer-no-aliases', executable('consumer-no-aliases', 'test/consumer/client.c',
+  c_args: ['-DOTEZIP_ZLIB_NO_LEGACY_NAMES'], dependencies: otezip_dep, build_by_default: false))
 test('consumer-shadow', executable('consumer-shadow', 'test/consumer/shadow.c',
   dependencies: otezip_dep, build_by_default: false))
 if add_languages('cpp', required: false, native: false)

@@ -25,6 +25,7 @@
 - Indentation: tabs preferred (match existing files). Keep lines concise.
 - File naming: core in `otezip.*`; algorithms as `name-*.inc.c`; tests as `test_*.c` and `test_*.sh`.
 - Preprocessor: guard features with `#if OTEZIP_ENABLE_*` (never `#ifdef`: a switch may be 0) and reuse `OTEZIP_METHOD_*` IDs from `config.h`. Describe each ZIP method once, in the codec table in `otezip.c`.
+- Linkage: codec and helper functions are `static`. A new public symbol needs its declaration in a public header, a reference in `test/consumer/client.c` and an entry in `test/public_symbols.txt`.
 
 ## Testing Guidelines
 - Unit tests: add focused tests in `test/unit/` and register in `test/unit/Makefile`.
