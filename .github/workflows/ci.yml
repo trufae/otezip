@@ -35,6 +35,7 @@ jobs:
         run: |
           meson setup mbuild && ninja -C mbuild
           python3 test/test_cli_create.py mbuild/otezip
+          test "$(mbuild/otezip -v)" = "$(./otezip -v)"
 
   build-macos:
     runs-on: macos-latest

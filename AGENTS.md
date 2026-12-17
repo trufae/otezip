@@ -9,7 +9,7 @@
 ## Build, Test, and Development Commands
 
 - Build default binary: `make`
-- Build with more algorithms: `make all-compression` (or toggle defines in `config.h`)
+- Choose algorithms: toggle the `OTEZIP_ENABLE_*` defines in `config.h`
 - Install/uninstall: `make install` / `make uninstall`
 - Run tests: `make -C test` (builds unit tests, runs integration script)
 - Sanitized tests: `make test2`. Each configuration builds into its own `out/<name>` directory (objects, `libotezip.a`, CLI, unit tests); pick one with `O=out/<name>`
@@ -27,7 +27,7 @@
 
 ## Testing Guidelines
 - Unit tests: add focused tests in `test/unit/` and register in `test/unit/Makefile`.
-- Integration: extend `test/test.sh` for end-to-end flows (create, list, extract). For nonstandard ZIP methods (e.g., Brotli=97), prefer verifying with `otezip` extraction; `unzip` may not support them.
+- Integration: extend `test/test.sh` for end-to-end flows (create, list, extract). For nonstandard ZIP methods (e.g., Brotli, written as method 0x5242; legacy archives used 97), prefer verifying with `otezip` extraction; `unzip` may not support them.
 - Run locally with `make -C test`; ensure added tests are deterministic and cleanup temp dirs.
 
 ## Commit & Pull Request Guidelines
@@ -35,5 +35,8 @@
 - PRs: include a clear description, rationale, and a brief list of changes. Link issues where applicable.
 - Verification: show how you built and tested (commands/output), and note any algorithm flags changed.
 
+## Releases
+- Bump the version in `config.h` and in `meson.build` together; Meson refuses to configure when they differ.
+
 ## Configuration Tips
-- Enable/disable algorithms via `config.h` or `COMPRESSION_FLAGS` in the Makefile. Ensure fallbacks work (code auto-falls back to STORE when compression is ineffective).
+- Enable/disable algorithms via `config.h`. Ensure fallbacks work (code auto-falls back to STORE when compression is ineffective).

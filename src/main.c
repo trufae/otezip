@@ -1,11 +1,11 @@
-/* main.c – Tiny demo utility for otezip/zip.h
- * Build:  gcc -std=c99 -DOTEZIP_IMPLEMENTATION main.c -lz -o otezip
- * Usage:  ./mzip -l  archive.zip   # list files
- *         ./mzip -x  archive.zip   # extract into current directory
- *         ./mzip -c  archive.zip file1 file2...  # create new zip archive
- *         ./mzip -a  archive.zip file1 file2...  # add files to existing archive
- *         ./mzip -d  file.gz       # decompress gzip file (gunzip mode)
- *         ./mzip -g  file          # compress file with gzip
+/* main.c – Command-line utility for otezip/zip.h
+ * Build:  make   (or: cc -std=c99 -Isrc/include src/main.c src/lib/otezip.c -o otezip)
+ * Usage:  ./otezip -l  archive.zip   # list files
+ *         ./otezip -x  archive.zip   # extract into current directory
+ *         ./otezip -c  archive.zip file1 file2...  # create new zip archive
+ *         ./otezip -a  archive.zip file1 file2...  # add files to existing archive
+ *         ./otezip -d  file.gz       # decompress gzip file (gunzip mode)
+ *         ./otezip -g  file          # compress file with gzip
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -79,8 +79,8 @@ typedef intptr_t ssize_t;
 #define UINT_CLAMP(x) ((uInt)(((x) > (size_t)UINT_MAX) ? UINT_MAX : (x)))
 
 static void usage(void) {
-	puts ("mzip – minimal ZIP reader/writer (mzip.h demo)\n"
-	"Usage: mzip [-l | -x | -c | -a | -v | -d | -g] <archive.zip> [files...] [options]\n"
+	puts ("otezip " OTEZIP_VERSION " – minimal ZIP reader/writer\n"
+	"Usage: otezip [-l | -x | -c | -a | -v | -d | -g] <archive.zip> [files...] [options]\n"
 	"  -l   List contents\n"
 	"  -x   Extract all files into current directory\n"
 	"  -c   Create new archive with specified files\n"
@@ -916,7 +916,7 @@ int main(int argc, char **argv) {
 	}
 
 	if (strcmp (argv[1], "-v") == 0) {
-		printf ("mzip version %s\n", OTEZIP_VERSION);
+		printf ("otezip version %s\n", OTEZIP_VERSION);
 		return 0;
 	}
 

@@ -153,7 +153,7 @@ test_zip() {
 		
 		# Compare the words
 		[ "$WORD1" = "$WORD2" ] || error "uncompressed hello.txt fail"
-		echo "mzip-extracted world.txt:"
+		echo "otezip-extracted world.txt:"
 		hexdump -C world.txt
 		echo "original world.txt:"
 		hexdump -C ../world.txt
@@ -212,7 +212,7 @@ test_empty_files() {
         unzip -l test.zip > files.txt || error "unzip -l failed"
         grep "empty.txt" files.txt >/dev/null || error "empty.txt missing (-z $Z)"
         mkdir -p data && cd data
-        $MZ -x ../test.zip >/dev/null || error "mzip -x failed (-z $Z)"
+        $MZ -x ../test.zip >/dev/null || error "otezip -x failed (-z $Z)"
         [ -f empty.txt ] || error "empty.txt not extracted (-z $Z)"
         cmp -s empty.txt ../empty.txt || error "empty.txt mismatch (-z $Z)"
         cd .. && rm -rf data
@@ -232,7 +232,7 @@ test_binary_file() {
         unzip -l test.zip > files.txt || error "unzip -l failed"
         grep "bin.dat" files.txt >/dev/null || error "bin.dat missing (-z $Z)"
         mkdir -p data && cd data
-        $MZ -x ../test.zip >/dev/null || error "mzip -x failed (-z $Z)"
+        $MZ -x ../test.zip >/dev/null || error "otezip -x failed (-z $Z)"
         cmp -s bin.dat ../bin.dat || error "binary mismatch (-z $Z)"
         cd .. && rm -rf data
     done
@@ -248,7 +248,7 @@ test_large_random_and_fallback() {
     unzip -l test.zip > files.txt || error "unzip -l failed"
     grep "rand.bin" files.txt >/dev/null || error "rand.bin missing"
     mkdir -p data && cd data
-    $MZ -x ../test.zip --legacy-codecs >/dev/null || error "mzip -x failed"
+    $MZ -x ../test.zip --legacy-codecs >/dev/null || error "otezip -x failed"
     cmp -s rand.bin ../rand.bin || error "random mismatch after extract"
     cd .. && rm -rf data
     fini
@@ -278,7 +278,7 @@ test_space_in_name() {
          $MZ -c test.zip "space name.txt" -z $Z || error "otezip failed for -z $Z"
          $MZ -l test.zip | grep "space name.txt" >/dev/null || error "missing spaced name (-z $Z)"
          mkdir -p data && cd data
-         $MZ -x ../test.zip >/dev/null || error "mzip -x failed (-z $Z)"
+         $MZ -x ../test.zip >/dev/null || error "otezip -x failed (-z $Z)"
          diff -u "space name.txt" ../"space name.txt" || error "spaced filename mismatch (-z $Z)"
          cd .. && rm -rf data
      done
@@ -296,7 +296,7 @@ test_large_file() {
          unzip -l test.zip > files.txt || error "unzip -l failed"
          grep "large.bin" files.txt >/dev/null || error "large.bin missing (-z $Z)"
          mkdir -p data && cd data
-         $MZ -x ../test.zip >/dev/null || error "mzip -x failed (-z $Z)"
+         $MZ -x ../test.zip >/dev/null || error "otezip -x failed (-z $Z)"
          cmp -s large.bin ../large.bin || error "large.bin mismatch (-z $Z)"
          cd .. && rm -rf data
      done
@@ -504,6 +504,18 @@ test_append || exit 1
 test_cli_option_order || exit 1
 test_strip_policy_symlinks || exit 1
 test_exit_codes || exit 1
+
+# Both builds print the version that meson.build declares (and checks
+# against config.h), under the otezip name.
+test_version() {
+    echo "[***] Testing the reported version"
+    want=$(sed -n "s/^ *version *: *'\([^']*\)'.*/\1/p" ../meson.build)
+    [ -n "$want" ] || error "no version found in meson.build"
+    got=$($MZ -v)
+    [ "$got" = "otezip version $want" ] || error "-v printed '$got', expected 'otezip version $want'"
+    echo "ok"
+}
+test_version || exit 1
 test_write_error_cleanup || exit 1
 test_fifo_target || exit 1
 test_gunzip || exit 1
