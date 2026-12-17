@@ -17,10 +17,6 @@ LIBRARY = test_empty_zip test_zipbomb test_append_badzip test_zip_overlap test_s
 	test_set_file_compression test_stream_read test_apple_lzfse test_brotli
 TESTS = test_deflate $(STANDALONE) $(FAULT) $(LIBRARY)
 
-# Known failures from open bugs in BUGSTODO.md (#33, #37). They still run;
-# one that starts passing fails the run until it is removed from this list.
-XFAIL = test_lzma test_zstd
-
 all: $(addprefix $(U)/,$(TESTS))
 
 $(U):
@@ -44,18 +40,18 @@ $(addprefix $(U)/,$(LIBRARY)): $(U)/%: %.c $(OTEZIP_LIB) $(OTEZIP_STAMP) | $(U)
 clean:
 	rm -rf $(U)
 
+# Known bugs are expected inside the tests (see xfail.h): only the recorded
+# outcome passes, and each one is listed. Logs of failing tests are kept.
 run: all
 	@failed=0; \
 	for t in $(TESTS); do \
-		case " $(XFAIL) " in *" $$t "*) xfail=1 ;; *) xfail=0 ;; esac; \
 		if $(U)/$$t > $(U)/$$t.log 2>&1; then \
-			if [ $$xfail = 1 ]; then echo "XPASS $$t (remove it from XFAIL)"; failed=1; \
-			else echo "PASS  $$t"; fi; \
+			echo "PASS  $$t"; \
+			grep '^XFAIL' $(U)/$$t.log | sed 's/^/      /'; \
+			rm -f $(U)/$$t.log; \
 		else \
-			if [ $$xfail = 1 ]; then echo "XFAIL $$t"; \
-			else echo "FAIL  $$t"; cat $(U)/$$t.log; failed=1; fi; \
+			echo "FAIL  $$t (log: $(U)/$$t.log)"; cat $(U)/$$t.log; failed=1; \
 		fi; \
-		rm -f $(U)/$$t.log; \
 	done; \
 	exit $$failed
 

@@ -527,6 +527,32 @@ else
     HAS_VALGRIND=0
 fi
 
+# Runs a command under Valgrind. Memory errors exit with 99, which keeps them
+# apart from the CLI's own failures; the report goes to vg.log.
+VG_ERROR=99
+vg() {
+    valgrind --tool=memcheck --leak-check=full --error-exitcode=$VG_ERROR --quiet \
+        --log-file=vg.log "$@"
+}
+
+# Fails on memory errors, then requires the CLI's expected outcome (ok or fail)
+vg_expect() {
+    want=$1
+    shift
+    vg "$@"
+    rc=$?
+    if [ $rc -eq $VG_ERROR ]; then
+        cat vg.log
+        error "Valgrind found memory errors in: $*"
+    fi
+    if [ "$want" = ok ] && [ $rc -ne 0 ]; then
+        error "failed under Valgrind with status $rc: $*"
+    fi
+    if [ "$want" = fail ] && [ $rc -eq 0 ]; then
+        error "succeeded under Valgrind but should have failed: $*"
+    fi
+}
+
 test_valgrind_extract() {
     if [ "$HAS_VALGRIND" -eq 0 ]; then return 0; fi
     init
@@ -534,7 +560,7 @@ test_valgrind_extract() {
     $MZ -c test.zip hello.txt world.txt -z deflate
     mkdir data
     cd data
-    valgrind --tool=memcheck --leak-check=full --error-exitcode=1 --quiet $MZ -x ../test.zip || error "Valgrind detected leaks in extraction"
+    vg_expect ok $MZ -x ../test.zip
     cd ..
     fini
 }
@@ -547,7 +573,7 @@ test_valgrind_corrupted() {
     dd if=test.zip of=corrupted.zip bs=1 count=100 2>/dev/null
     mkdir data
     cd data
-    valgrind --tool=memcheck --leak-check=full --error-exitcode=1 --quiet $MZ -x ../corrupted.zip 2>/dev/null || true
+    vg_expect fail $MZ -x ../corrupted.zip
     cd ..
     fini
 }
@@ -556,10 +582,10 @@ test_valgrind_cycle() {
     if [ "$HAS_VALGRIND" -eq 0 ]; then return 0; fi
     init
     echo "[***] Testing compression/decompression cycle under Valgrind"
-    valgrind --tool=memcheck --leak-check=full --error-exitcode=1 --quiet $MZ -c test.zip hello.txt world.txt -z deflate || error "Valgrind detected leaks in compression"
+    vg_expect ok $MZ -c test.zip hello.txt world.txt -z deflate
     mkdir data
     cd data
-    valgrind --tool=memcheck --leak-check=full --error-exitcode=1 --quiet $MZ -x ../test.zip || error "Valgrind detected leaks in extraction"
+    vg_expect ok $MZ -x ../test.zip
     cd ..
     fini
 }

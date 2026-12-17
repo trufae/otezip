@@ -6,6 +6,7 @@
 /* Include LZMA implementation */
 #define OTEZIP_ENABLE_LZMA
 #include "../../src/lib/lzma.inc.c"
+#include "xfail.h"
 
 /* Simple test to compress and decompress data using LZMA */
 int test_lzma_compress_decompress() {
@@ -20,6 +21,7 @@ int test_lzma_compress_decompress() {
 
 	if (lzmaInit (&c_strm, Z_DEFAULT_COMPRESSION) != Z_OK) {
 		printf ("lzmaInit failed\n");
+		FAIL_AT ("lzmaInit", -1);
 		return 1;
 	}
 
@@ -32,6 +34,7 @@ int test_lzma_compress_decompress() {
 	int compress_result = lzmaCompress (&c_strm, Z_FINISH);
 	if (compress_result != Z_STREAM_END) {
 		printf ("lzmaCompress failed with result %d\n", compress_result);
+		FAIL_AT ("lzmaCompress", compress_result);
 		lzmaEnd (&c_strm);
 		return 1;
 	}
@@ -47,6 +50,7 @@ int test_lzma_compress_decompress() {
 
 	if (lzmaDecompressInit (&d_strm) != Z_OK) {
 		printf ("lzmaDecompressInit failed\n");
+		FAIL_AT ("lzmaDecompressInit", -1);
 		return 1;
 	}
 
@@ -59,6 +63,7 @@ int test_lzma_compress_decompress() {
 	int decompress_result = lzmaDecompress (&d_strm, Z_FINISH);
 	if (decompress_result != Z_STREAM_END) {
 		printf ("lzmaDecompress failed with result %d\n", decompress_result);
+		FAIL_AT ("lzmaDecompress", decompress_result);
 		lzmaDecompressEnd (&d_strm);
 		return 1;
 	}
@@ -72,6 +77,7 @@ int test_lzma_compress_decompress() {
 	/* Verify decompressed data matches original */
 	if (decompressed_len != data_len || memcmp (decompressed, test_data, data_len) != 0) {
 		printf ("ERROR: Decompressed data does not match original!\n");
+		FAIL_AT ("verify", 0);
 		return 1;
 	}
 
@@ -86,6 +92,7 @@ int test_lzma_large_data() {
 	char *test_data = malloc (test_size + 1);
 	if (!test_data) {
 		printf ("Memory allocation failed\n");
+		FAIL_AT ("malloc", 0);
 		return 1;
 	}
 
@@ -101,6 +108,7 @@ int test_lzma_large_data() {
 
 	if (!compressed || !decompressed) {
 		printf ("Memory allocation failed\n");
+		FAIL_AT ("malloc", 0);
 		free (test_data);
 		free (compressed);
 		free (decompressed);
@@ -112,6 +120,7 @@ int test_lzma_large_data() {
 
 	if (lzmaInit (&c_strm, Z_DEFAULT_COMPRESSION) != Z_OK) {
 		printf ("lzmaInit failed\n");
+		FAIL_AT ("lzmaInit", -1);
 		free (test_data);
 		free (compressed);
 		free (decompressed);
@@ -126,6 +135,7 @@ int test_lzma_large_data() {
 	int compress_result = lzmaCompress (&c_strm, Z_FINISH);
 	if (compress_result != Z_STREAM_END) {
 		printf ("lzmaCompress failed with result %d\n", compress_result);
+		FAIL_AT ("lzmaCompress", compress_result);
 		lzmaEnd (&c_strm);
 		free (test_data);
 		free (compressed);
@@ -145,6 +155,7 @@ int test_lzma_large_data() {
 
 	if (lzmaDecompressInit (&d_strm) != Z_OK) {
 		printf ("lzmaDecompressInit failed\n");
+		FAIL_AT ("lzmaDecompressInit", -1);
 		free (test_data);
 		free (compressed);
 		free (decompressed);
@@ -159,6 +170,7 @@ int test_lzma_large_data() {
 	int decompress_result = lzmaDecompress (&d_strm, Z_FINISH);
 	if (decompress_result != Z_STREAM_END) {
 		printf ("lzmaDecompress failed with result %d\n", decompress_result);
+		FAIL_AT ("lzmaDecompress", decompress_result);
 		lzmaDecompressEnd (&d_strm);
 		free (test_data);
 		free (compressed);
@@ -172,6 +184,7 @@ int test_lzma_large_data() {
 	/* Verify result */
 	if (decompressed_len != test_size || memcmp (decompressed, test_data, test_size) != 0) {
 		printf ("ERROR: Large data test failed - decompressed data does not match original!\n");
+		FAIL_AT ("verify", 0);
 		free (test_data);
 		free (compressed);
 		free (decompressed);
@@ -189,12 +202,18 @@ int test_lzma_large_data() {
 int main(int argc, char *argv[]) {
 	(void)argc;
 	(void)argv;
+	int failed = 0;
 
 	printf ("Running LZMA basic test...\n");
-	int result1 = test_lzma_compress_decompress ();
+	xfail_reset ();
+	failed |= expect_pass ("lzma basic", test_lzma_compress_decompress ());
 
 	printf ("\nRunning LZMA large data test...\n");
-	int result2 = test_lzma_large_data ();
+	xfail_reset ();
+	/* Each single literal costs three bytes, so 10,000 cycling letters do
+	 * not fit in 20,000 bytes (BUGSTODO #33, TODO L1). */
+	failed |= expect_failure ("lzma large", test_lzma_large_data (),
+		"lzmaCompress", Z_BUF_ERROR, "BUGSTODO #33");
 
-	return (result1 || result2);
+	return failed;
 }
