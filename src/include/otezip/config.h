@@ -6,7 +6,7 @@
 /* The one release version. meson.build checks its own against this. */
 #define OTEZIP_VERSION_MAJOR 0
 #define OTEZIP_VERSION_MINOR 6
-#define OTEZIP_VERSION_PATCH 2
+#define OTEZIP_VERSION_PATCH 4
 
 #define OTEZIP_STRINGIFY(x) #x
 #define OTEZIP_TOSTRING(x) OTEZIP_STRINGIFY(x)

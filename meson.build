@@ -1,5 +1,5 @@
 project('otezip', 'c',
-  version : '0.6.2',
+  version : '0.6.4',
   default_options : ['c_std=c99', 'warning_level=2'])
 
 # src/include/otezip/config.h holds the release version; keep this in step
