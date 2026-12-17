@@ -6,6 +6,7 @@
 *.dylib
 *.dSYM/
 /build/
+/out/
 /builddir/
 
 # Unit test binaries (keep sources)

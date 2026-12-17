@@ -1,12 +1,10 @@
 #!/bin/sh
 
 D=tmp
-MZ=$(pwd)/../build/otezip
+# The Makefiles pass the CLI of the configuration under test in OTEZIP
+MZ=${OTEZIP:-$(pwd)/../otezip}
 if [ ! -x "${MZ}" ]; then
-MZ=$(pwd)/../otezip
-if [ ! -x "${MZ}" ]; then
-	make -C ..
-fi
+	make -C .. otezip
 fi
 
 

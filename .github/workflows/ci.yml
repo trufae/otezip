@@ -31,6 +31,11 @@ jobs:
       - name: Run asan tests
         run: make test2
 
+      - name: Test meson build
+        run: |
+          meson setup mbuild && ninja -C mbuild
+          python3 test/test_cli_create.py mbuild/otezip
+
   build-macos:
     runs-on: macos-latest
 

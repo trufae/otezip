@@ -12,6 +12,7 @@
 - Build with more algorithms: `make all-compression` (or toggle defines in `config.h`)
 - Install/uninstall: `make install` / `make uninstall`
 - Run tests: `make -C test` (builds unit tests, runs integration script)
+- Sanitized tests: `make test2`. Each configuration builds into its own `out/<name>` directory (objects, `libotezip.a`, CLI, unit tests); pick one with `O=out/<name>`
 - Quick usage examples:
   - Create: `./otezip -c out.zip file1 file2 -z deflate` (options may go before or after the files)
   - List: `./otezip -l out.zip`

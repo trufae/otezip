@@ -2,12 +2,14 @@ project('otezip', 'c',
   version : '0.6.2',
   default_options : ['c_std=c99', 'warning_level=2'])
 
-otezip_src = files('src/lib/otezip.c')
+# Brotli is its own object so core edits do not recompile the vendor code
+otezip_src = files('src/lib/otezip.c', 'src/lib/brotli/otezip_brotli.c')
 otezip_inc = include_directories('src/include/otezip')
 
 otezip_lib = static_library('otezip',
   otezip_src,
   include_directories: otezip_inc,
+  c_args: ['-DOTEZIP_BROTLI_SEPARATE'],
   install: false,
   pic: true
 )
