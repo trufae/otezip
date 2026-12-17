@@ -300,7 +300,9 @@ static int otezip_append_snapshot(otezip_input *input, const char *path) {
 	}
 	input->size = ((uint64_t)append->stat.nFileSizeHigh << 32) | append->stat.nFileSizeLow;
 	DWORD size = GetFinalPathNameByHandleA (original, NULL, 0, FILE_NAME_NORMALIZED);
-	if (size) {
+	if (size && size < MAXDWORD) {
+		/* Allow for the ANSI call counting the terminator on success. */
+		size++;
 		append->path = malloc (size);
 		if (append->path) {
 			DWORD len = GetFinalPathNameByHandleA (original, append->path, size, FILE_NAME_NORMALIZED);
