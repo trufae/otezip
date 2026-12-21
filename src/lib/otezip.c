@@ -1788,7 +1788,7 @@ zip_t *zip_open_from_source(zip_source_t *src, int flags, zip_error_t *error) {
 	return za;
 }
 
-/* Helper function to write local file header */
+/* Write a local or central header, including any required ZIP64 fields. */
 static uint32_t otezip_write_header(FILE *fp, const struct otezip_entry *e, int central) {
 	uint8_t header[46] = {0}, extra[28];
 	uint16_t name_len = (uint16_t)strlen (e->name);

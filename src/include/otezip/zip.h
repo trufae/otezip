@@ -19,7 +19,7 @@
  * ------------------
  *  • Single-disk, non-spanned ZIP files created with the standard PKZIP spec.
  *  • Compression methods 0 (stored) and 8 (deflate).
- *  • ZIP64 entry counts and offsets supported with classic 32-bit sizes.
+ *  • ZIP64 entry counts and offsets. ZIP64 sizes for STORE and DEFLATE.
  *  • No encrypted entries or trailing bytes after the ZIP comment.
  *  • Data descriptors (general flag bit 3) supported via central directory.
  *
