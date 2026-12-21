@@ -19,7 +19,8 @@
  * ------------------
  *  • Single-disk, non-spanned ZIP files created with the standard PKZIP spec.
  *  • Compression methods 0 (stored) and 8 (deflate).
- *  • No encrypted entries, no ZIP64, no trailing bytes after the ZIP comment.
+ *  • ZIP64 entry counts supported with classic 32-bit sizes and offsets.
+ *  • No encrypted entries or trailing bytes after the ZIP comment.
  *  • Data descriptors (general flag bit 3) supported via central directory.
  *
  * License: MIT / 0-BSD – do whatever you want; attribution appreciated.
