@@ -515,6 +515,8 @@ class NonSeekable(io.BytesIO):
 buffer = NonSeekable()
 with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
     archive.writestr("café.txt", b"existing entry\n")
+    with archive.open("wide.txt", "w", force_zip64=True) as entry:
+        entry.write(b"ZIP64 descriptor\n")
 with open("descriptor.zip", "wb") as file:
     file.write(buffer.getvalue())
 PY

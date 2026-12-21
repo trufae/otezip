@@ -40,6 +40,10 @@ SAN_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined
 test2:
 	UBSAN_OPTIONS=halt_on_error=1 $(MAKE) -C test O=$(abspath out/san) CFLAGS="$(SAN_FLAGS) $(CFLAGS)"
 
+# Optional real 4 GiB round trips with Python zipfile
+test-zip64-large: $(OTEZIP_CLI)
+	python3 test/test_zip64_large.py "$(OTEZIP_CLI)"
+
 # Each OTEZIP_ENABLE_* switch off, STORE-only and default, built with -Werror
 test-features:
 	sh test/test_features.sh
@@ -55,4 +59,4 @@ clean:
 fmt indent:
 	find . -path ./src/lib/brotli -prune -o -name "*.c" -exec clang-format-radare2 -i {} \;
 
-.PHONY: all lib cli mall clean install uninstall test test2 test-features asan fmt-indent
+.PHONY: all lib cli mall clean install uninstall test test2 test-features test-zip64-large asan fmt-indent
