@@ -115,7 +115,7 @@ static int otezip_truncate_here(FILE *fp) {
 /* Forward declarations of helper functions */
 static uint32_t otezip_write_local_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32);
 static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32, uint32_t local_header_offset, uint16_t file_time, uint16_t file_date, uint32_t external_attr, uint16_t flags);
-static int otezip_write_end_of_central_directory(FILE *fp, uint32_t num_entries, uint32_t central_dir_size, uint32_t central_dir_offset);
+static int otezip_write_end_of_central_directory(FILE *fp, uint64_t num_entries, uint32_t central_dir_size, uint32_t central_dir_offset);
 static int otezip_finalize_archive(zip_t *za);
 
 /* Global flag: when non-zero, verify CRC32 on extraction and fail on mismatch. */
@@ -1037,7 +1037,7 @@ static int otezip_compress_data(const uint8_t *in_buf, size_t in_size, uint8_t *
 /* Add file to ZIP archive */
 static int otezip_write_entry(zip_t *za, struct otezip_entry *e, const uint8_t *data) {
 	uint64_t end = za->write_offset + 30u + strlen (e->name) + e->comp_size;
-	if (za->write_failed || end > UINT32_MAX) {
+	if (za->write_failed || end >= UINT32_MAX) {
 		return -1;
 	}
 	if (otezip_seek (za->fp, (int64_t)za->write_offset, SEEK_SET) != 0) {
@@ -1063,7 +1063,7 @@ static int otezip_write_entry(zip_t *za, struct otezip_entry *e, const uint8_t *
 zip_int64_t zip_file_add(zip_t *za, const char *name, zip_source_t *src, zip_flags_t flags) {
 	(void)flags;
 	if (!otezip_is_valid (za) || !name || !*name || !src || (!src->buf && src->len) ||
-		za->mode != 1 || za->n_entries >= UINT16_MAX ||
+		za->mode != 1 ||
 		!otezip_method_is_supported (za->default_method, za->input->legacy_codecs)) {
 		return -1;
 	}
@@ -1209,7 +1209,7 @@ static int otezip_finalize_archive(zip_t *za) {
 	if (!otezip_is_valid (za) || !za->fp || za->mode != 1) {
 		return -1;
 	}
-	if (za->write_failed || za->write_offset > UINT32_MAX ||
+	if (za->write_failed || za->write_offset >= UINT32_MAX ||
 		otezip_seek (za->fp, (int64_t)za->write_offset, SEEK_SET) != 0) {
 		return -1;
 	}
@@ -1230,7 +1230,7 @@ static int otezip_finalize_archive(zip_t *za) {
 		}
 	}
 
-	if (otezip_write_end_of_central_directory (za->fp, (uint32_t)za->n_entries,
+	if (otezip_write_end_of_central_directory (za->fp, za->n_entries,
 		(uint32_t)cd_size_acc, (uint32_t)za->write_offset) != 0) {
 		return -1;
 	}
@@ -1770,34 +1770,33 @@ static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t
 }
 
 /* Helper function to write end of central directory record */
-static int otezip_write_end_of_central_directory(FILE *fp, uint32_t num_entries, uint32_t central_dir_size, uint32_t central_dir_offset) {
-	uint8_t eocd[22];
+static int otezip_write_end_of_central_directory(FILE *fp, uint64_t num_entries, uint32_t central_dir_size, uint32_t central_dir_offset) {
+	if (num_entries > UINT16_MAX) {
+		uint8_t record[56] = {0}, locator[20] = {0};
+		otezip_wr32 (record, OTEZIP_SIG_EOCD64);
+		otezip_write_le64 (record + 4, sizeof (record) - 12);
+		otezip_wr16 (record + 12, 45); /* ZIP 4.5 */
+		otezip_wr16 (record + 14, 45);
+		otezip_write_le64 (record + 24, num_entries);
+		otezip_write_le64 (record + 32, num_entries);
+		otezip_write_le64 (record + 40, central_dir_size);
+		otezip_write_le64 (record + 48, central_dir_offset);
 
-	/* End of central directory signature */
+		otezip_wr32 (locator, OTEZIP_SIG_LOCATOR64);
+		otezip_write_le64 (locator + 8, (uint64_t)central_dir_offset + central_dir_size);
+		otezip_wr32 (locator + 16, 1);
+		if (fwrite (record, 1, sizeof (record), fp) != sizeof (record) ||
+			fwrite (locator, 1, sizeof (locator), fp) != sizeof (locator)) {
+			return -1;
+		}
+		num_entries = UINT16_MAX;
+	}
+	uint8_t eocd[22] = {0};
 	otezip_wr32 (eocd, OTEZIP_SIG_EOCD);
-
-	/* Number of this disk */
-	otezip_wr16 (eocd + 4, 0);
-
-	/* Number of the disk with the start of the central directory */
-	otezip_wr16 (eocd + 6, 0);
-
-	/* Total number of entries in the central directory on this disk */
-	otezip_wr16 (eocd + 8, num_entries);
-
-	/* Total number of entries in the central directory */
-	otezip_wr16 (eocd + 10, num_entries);
-
-	/* Size of the central directory */
+	otezip_wr16 (eocd + 8, (uint16_t)num_entries);
+	otezip_wr16 (eocd + 10, (uint16_t)num_entries);
 	otezip_wr32 (eocd + 12, central_dir_size);
-
-	/* Offset of start of central directory with respect to the starting disk number */
 	otezip_wr32 (eocd + 16, central_dir_offset);
-
-	/* .ZIP file comment length */
-	otezip_wr16 (eocd + 20, 0);
-
-	/* Write end of central directory record */
 	return fwrite (eocd, 1, sizeof (eocd), fp) == sizeof (eocd)? 0: -1;
 }
 
