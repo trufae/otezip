@@ -22,7 +22,7 @@ typedef struct otezip_append {
 	FILE *original;
 	char *path;
 	char *stage;
-	uint32_t original_offset;
+	uint64_t original_offset;
 	int replace; /* ZIP_TRUNCATE: publish even without new entries */
 	int created; /* stage is the new archive itself, kept on success */
 #ifdef _WIN32
@@ -556,7 +556,7 @@ static int otezip_copy_append_metadata(int original, int stage, int staging) {
 }
 #endif
 
-static int otezip_stage_append(zip_t *za, uint32_t offset) {
+static int otezip_stage_append(zip_t *za, uint64_t offset) {
 	otezip_append *append = za->input->append;
 	if (!otezip_append_unchanged (append)) {
 		return -1;
@@ -580,13 +580,13 @@ static int otezip_stage_append(zip_t *za, uint32_t offset) {
 	/* Copy only the existing local records. The central directory will be
 	 * written by the normal finalizer after all changes have succeeded. */
 	uint8_t buf[65536];
-	for (uint32_t left = offset; left;) {
+	for (uint64_t left = offset; left;) {
 		size_t n = left < sizeof (buf)? left: sizeof (buf);
 		if (fread (buf, 1, n, original) != n || fwrite (buf, 1, n, stage) != n) {
 			fclose (stage);
 			return -1;
 		}
-		left -= (uint32_t)n;
+		left -= n;
 	}
 	if (fflush (stage) != 0) {
 		fclose (stage);

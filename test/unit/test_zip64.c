@@ -1,3 +1,4 @@
+#define _FILE_OFFSET_BITS 64
 #include <otezip/zip.h>
 #include <unistd.h>
 
@@ -50,11 +51,27 @@ static void check_entry(zip_t *za, unsigned index) {
 	CHECK (zip_fclose (file) == 0);
 }
 
+/* A sparse prefix puts both the local header and directory beyond 4 GiB. */
+static void check_offsets(void) {
+	uint64_t offset = (1ULL << 32) + 123;
+	zip_t *za = zip_open (path, ZIP_CREATE | ZIP_TRUNCATE, NULL);
+	CHECK (za);
+	za->write_offset = offset;
+	zip_source_t *src = zip_source_buffer (za, "file0", 5, 0);
+	CHECK (src && zip_file_add (za, "file0", src, 0) == 0);
+	CHECK (zip_close (za) == 0);
+	za = zip_open (path, ZIP_RDONLY, NULL);
+	CHECK (za && za->entries[0].local_hdr_ofs == offset);
+	check_entry (za, 0);
+	CHECK (zip_close (za) == 0);
+}
+
 int main(void) {
 	int fd = mkstemp (path);
 	CHECK (fd >= 0);
 	atexit (cleanup);
 	close (fd);
+	check_offsets ();
 	grow (0, 65535);
 	grow (65535, 65536);
 	grow (65536, 100000);

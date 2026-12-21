@@ -114,8 +114,8 @@ static int otezip_truncate_here(FILE *fp) {
 
 /* Forward declarations of helper functions */
 static uint32_t otezip_write_local_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32);
-static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32, uint32_t local_header_offset, uint16_t file_time, uint16_t file_date, uint32_t external_attr, uint16_t flags);
-static int otezip_write_end_of_central_directory(FILE *fp, uint64_t num_entries, uint32_t central_dir_size, uint32_t central_dir_offset);
+static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32, uint64_t local_header_offset, uint16_t file_time, uint16_t file_date, uint32_t external_attr, uint16_t flags);
+static int otezip_write_end_of_central_directory(FILE *fp, uint64_t num_entries, uint32_t central_dir_size, uint64_t central_dir_offset);
 static int otezip_finalize_archive(zip_t *za);
 
 /* Global flag: when non-zero, verify CRC32 on extraction and fail on mismatch. */
@@ -248,10 +248,10 @@ static int otezip_read_payload(const otezip_input *input, uint64_t offset, void 
 #endif
 }
 
-/* Accept a single-disk ZIP64 end record with ZIP32 directory bounds.
+/* Accept a single-disk ZIP64 end record with a bounded directory.
  * The locator may fall outside the comment search window. */
 static int otezip_read_eocd64(const otezip_input *input, uint64_t pos,
-		uint64_t *entries, uint32_t *size, uint32_t *offset) {
+		uint64_t *entries, uint32_t *size, uint64_t *offset) {
 	uint8_t locator[20], record[56];
 	if (pos < sizeof (locator) + sizeof (record) ||
 		otezip_read_at (input, pos - sizeof (locator), locator, sizeof (locator)) ||
@@ -274,17 +274,17 @@ static int otezip_read_eocd64(const otezip_input *input, uint64_t pos,
 		(*entries != UINT16_MAX && *entries != count) ||
 		(*size != UINT32_MAX && *size != len) ||
 		(*offset != UINT32_MAX && *offset != ofs) ||
-		len >= UINT32_MAX || ofs >= UINT32_MAX || ofs + len != start) {
+		len > OTEZIP_MAX_DIRECTORY || ofs > start || len != start - ofs) {
 		return -1;
 	}
 	*entries = count;
 	*size = (uint32_t)len;
-	*offset = (uint32_t)ofs;
+	*offset = ofs;
 	return 0;
 }
 
 /* Require the ZIP comment to end at EOF. */
-static int otezip_find_eocd(const otezip_input *input, size_t *cd_size, uint32_t *cd_ofs, uint64_t *total_entries) {
+static int otezip_find_eocd(const otezip_input *input, size_t *cd_size, uint64_t *cd_ofs, uint64_t *total_entries) {
 	uint8_t buf[UINT16_MAX + 22u];
 	size_t len = input->size < sizeof (buf)? (size_t)input->size: sizeof (buf);
 	uint64_t base = input->size - len;
@@ -302,7 +302,7 @@ static int otezip_find_eocd(const otezip_input *input, size_t *cd_size, uint32_t
 		}
 		uint64_t entries = otezip_rd16 (h + 10);
 		uint32_t size = otezip_rd32 (h + 12);
-		uint32_t offset = otezip_rd32 (h + 16);
+		uint64_t offset = otezip_rd32 (h + 16);
 		if (otezip_rd16 (h + 8) != entries) {
 			continue;
 		}
@@ -335,7 +335,10 @@ static int otezip_find_eocd(const otezip_input *input, size_t *cd_size, uint32_t
 
 /* Method 99 also identifies AES. Reject its extra field even if the
  * encryption flag is missing. */
-static int otezip_check_lzfse_extra(const otezip_input *input, uint64_t pos, size_t size) {
+static int otezip_read_extra(const otezip_input *input, uint64_t pos, size_t size,
+		struct otezip_entry *e, int central) {
+	int need_offset = central && e->local_hdr_ofs == UINT32_MAX;
+	int found = 0;
 	while (size) {
 		uint8_t h[4];
 		if (size < sizeof (h)) {
@@ -345,13 +348,25 @@ static int otezip_check_lzfse_extra(const otezip_input *input, uint64_t pos, siz
 			return OTEZIP_ERR_READ;
 		}
 		size_t field = sizeof (h) + otezip_rd16 (h + 2);
-		if (otezip_rd16 (h) == 0x9901 || field > size) {
+		uint16_t tag = otezip_rd16 (h);
+		if ((tag == 0x9901 && e->method == OTEZIP_METHOD_APPLE_LZFSE) || field > size) {
 			return OTEZIP_ERR_INCONS;
+		}
+		if (tag == 1 && need_offset) {
+			uint8_t value[8];
+			if (found || field < sizeof (h) + sizeof (value)) {
+				return OTEZIP_ERR_INCONS;
+			}
+			if (otezip_read_at (input, pos + sizeof (h), value, sizeof (value))) {
+				return OTEZIP_ERR_READ;
+			}
+			e->local_hdr_ofs = otezip_read_le64 (value);
+			found = 1;
 		}
 		pos += field;
 		size -= field;
 	}
-	return 0;
+	return need_offset && !found? OTEZIP_ERR_INCONS: 0;
 }
 
 static int otezip_matches_sizes(const uint8_t *fields, const struct otezip_entry *e) {
@@ -359,11 +374,11 @@ static int otezip_matches_sizes(const uint8_t *fields, const struct otezip_entry
 		otezip_rd32 (fields + 8) == e->uncomp_size;
 }
 
-static int otezip_local_range(const otezip_input *input, uint32_t cd_ofs, uint16_t flags,
+static int otezip_local_range(const otezip_input *input, uint64_t cd_ofs, uint16_t flags,
 		uint16_t name_len, struct otezip_entry *e) {
 	uint8_t h[30];
 	uint64_t start = e->local_hdr_ofs;
-	if (start + sizeof (h) > cd_ofs) {
+	if (start > cd_ofs || sizeof (h) > cd_ofs - start) {
 		return OTEZIP_ERR_INCONS;
 	}
 	if (otezip_read_at (input, start, h, sizeof (h)) != 0) {
@@ -379,7 +394,7 @@ static int otezip_local_range(const otezip_input *input, uint32_t cd_ofs, uint16
 		return OTEZIP_ERR_INCONS;
 	}
 	if (e->method == OTEZIP_METHOD_APPLE_LZFSE) {
-		int ret = otezip_check_lzfse_extra (input, start + sizeof (h) + name_len, otezip_rd16 (h + 28));
+		int ret = otezip_read_extra (input, start + sizeof (h) + name_len, otezip_rd16 (h + 28), e, 0);
 		if (ret != 0) {
 			return ret;
 		}
@@ -419,8 +434,8 @@ static int otezip_local_range(const otezip_input *input, uint32_t cd_ofs, uint16
 	} else if (!otezip_matches_sizes (h + 14, e)) {
 		return OTEZIP_ERR_INCONS;
 	}
-	e->data_ofs = (uint32_t)data;
-	e->end_ofs = (uint32_t)end;
+	e->data_ofs = data;
+	e->end_ofs = end;
 	return 0;
 }
 
@@ -463,9 +478,9 @@ static int otezip_check_overlap(const zip_t *za) {
 
 /* Parse the central directory; *cd_ofs_out gets its offset, where appended
  * entries must start */
-static int otezip_load_central(zip_t *za, uint32_t *cd_ofs_out) {
+static int otezip_load_central(zip_t *za, uint64_t *cd_ofs_out) {
 	size_t cd_size;
-	uint32_t cd_ofs;
+	uint64_t cd_ofs;
 	uint64_t n_entries;
 	int ret = otezip_find_eocd (za->input, &cd_size, &cd_ofs, &n_entries);
 	if (ret != 0) {
@@ -516,8 +531,8 @@ static int otezip_load_central(zip_t *za, uint32_t *cd_ofs_out) {
 		e->local_hdr_ofs = otezip_rd32 (h + 42);
 		e->external_attr = otezip_rd32 (h + 38);
 
-		if (e->method == OTEZIP_METHOD_APPLE_LZFSE) {
-			ret = otezip_check_lzfse_extra (za->input, pos + sizeof (h) + filename_len, otezip_rd16 (h + 30));
+		if (e->method == OTEZIP_METHOD_APPLE_LZFSE || e->local_hdr_ofs == UINT32_MAX) {
+			ret = otezip_read_extra (za->input, pos + sizeof (h) + filename_len, otezip_rd16 (h + 30), e, 1);
 			if (ret != 0) {
 				return ret;
 			}
@@ -971,7 +986,7 @@ zip_t *zip_open(const char *path, int flags, int *errorp) {
 	}
 	if (za->mode == 0 || (append && !truncate)) {
 		/* Load central directory for existing archive */
-		uint32_t cd_ofs = 0;
+		uint64_t cd_ofs = 0;
 		int load_result = otezip_load_central (za, &cd_ofs);
 		if (load_result != 0) {
 			/* Convert internal error codes to libzip error codes */
@@ -1037,7 +1052,7 @@ static int otezip_compress_data(const uint8_t *in_buf, size_t in_size, uint8_t *
 /* Add file to ZIP archive */
 static int otezip_write_entry(zip_t *za, struct otezip_entry *e, const uint8_t *data) {
 	uint64_t end = za->write_offset + 30u + strlen (e->name) + e->comp_size;
-	if (za->write_failed || end >= UINT32_MAX) {
+	if (za->write_failed || end > INT64_MAX) {
 		return -1;
 	}
 	if (otezip_seek (za->fp, (int64_t)za->write_offset, SEEK_SET) != 0) {
@@ -1049,9 +1064,9 @@ static int otezip_write_entry(zip_t *za, struct otezip_entry *e, const uint8_t *
 		za->write_failed = 1;
 		return -1;
 	}
-	e->local_hdr_ofs = (uint32_t)za->write_offset;
-	e->data_ofs = (uint32_t)(end - e->comp_size);
-	e->end_ofs = (uint32_t)end;
+	e->local_hdr_ofs = za->write_offset;
+	e->data_ofs = end - e->comp_size;
+	e->end_ofs = end;
 	e->flags = 0;
 	za->write_offset = end;
 	if (end > za->input->size) {
@@ -1209,13 +1224,10 @@ static int otezip_finalize_archive(zip_t *za) {
 	if (!otezip_is_valid (za) || !za->fp || za->mode != 1) {
 		return -1;
 	}
-	if (za->write_failed || za->write_offset >= UINT32_MAX ||
+	if (za->write_failed || za->write_offset > INT64_MAX ||
 		otezip_seek (za->fp, (int64_t)za->write_offset, SEEK_SET) != 0) {
 		return -1;
 	}
-	/* Write central directory headers. Accumulate in 64-bit and ensure
-	 * the final size and offset fit into the 32-bit EOCD fields before
-	 * writing them. */
 	uint64_t cd_size_acc = 0;
 	for (zip_uint64_t i = 0; i < za->n_entries; i++) {
 		struct otezip_entry *e = &za->entries[i];
@@ -1224,14 +1236,13 @@ static int otezip_finalize_archive(zip_t *za) {
 			return -1;
 		}
 		cd_size_acc += written;
-		if (cd_size_acc > (uint64_t)UINT32_MAX) {
-			/* central directory too large for ZIP32 EOCD */
+		if (cd_size_acc > OTEZIP_MAX_DIRECTORY) {
 			return -1;
 		}
 	}
 
 	if (otezip_write_end_of_central_directory (za->fp, za->n_entries,
-		(uint32_t)cd_size_acc, (uint32_t)za->write_offset) != 0) {
+		(uint32_t)cd_size_acc, za->write_offset) != 0) {
 		return -1;
 	}
 	/* Drop leftovers of a longer previous archive (e.g. an old comment) */
@@ -1628,7 +1639,7 @@ zip_t *zip_open_from_source(zip_source_t *src, int flags, zip_error_t *error) {
 			input->size = src->len;
 			otezip_input_init (input);
 			za->input = input;
-			uint32_t cd_offset;
+			uint64_t cd_offset;
 			int ret = otezip_load_central (za, &cd_offset);
 			if (ret == 0) {
 				code = ZIP_ER_OK;
@@ -1703,22 +1714,30 @@ static uint32_t otezip_write_local_header(FILE *fp, const char *name, uint32_t c
 }
 
 /* Helper function to write central directory header */
-static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32, uint32_t local_header_offset, uint16_t file_time, uint16_t file_date, uint32_t external_attr, uint16_t flags) {
+static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t comp_method, uint32_t comp_size, uint32_t uncomp_size, uint32_t crc32, uint64_t local_header_offset, uint16_t file_time, uint16_t file_date, uint32_t external_attr, uint16_t flags) {
 	size_t filename_len_sz = strlen (name);
 	if (filename_len_sz > OTEZIP_MAX_FIELD_LEN) {
 		filename_len_sz = OTEZIP_MAX_FIELD_LEN;
 	}
 	uint16_t filename_len = (uint16_t)filename_len_sz;
-	uint8_t header[46];
+	uint8_t header[46], extra[12];
+	uint16_t extra_len = 0;
+	if (local_header_offset >= UINT32_MAX) {
+		otezip_wr16 (extra, 1);
+		otezip_wr16 (extra + 2, 8);
+		otezip_write_le64 (extra + 4, local_header_offset);
+		extra_len = sizeof (extra);
+		local_header_offset = UINT32_MAX;
+	}
 
 	/* Central directory file header signature */
 	otezip_wr32 (header, OTEZIP_SIG_CDH);
 
 	/* Version made by (UNIX, version 2.0) */
-	otezip_wr16 (header + 4, 0x031e);
+	otezip_wr16 (header + 4, extra_len? 0x032d: 0x031e);
 
 	/* Version needed to extract (2.0) */
-	otezip_wr16 (header + 6, 20);
+	otezip_wr16 (header + 6, extra_len? 45: 20);
 
 	/* General purpose bit flag */
 	otezip_wr16 (header + 8, flags);
@@ -1743,7 +1762,7 @@ static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t
 	otezip_wr16 (header + 28, filename_len);
 
 	/* Extra field length */
-	otezip_wr16 (header + 30, 0);
+	otezip_wr16 (header + 30, extra_len);
 
 	/* File comment length */
 	otezip_wr16 (header + 32, 0);
@@ -1758,20 +1777,21 @@ static uint32_t otezip_write_central_header(FILE *fp, const char *name, uint32_t
 	otezip_wr32 (header + 38, external_attr);
 
 	/* Relative offset of local header */
-	otezip_wr32 (header + 42, local_header_offset);
+	otezip_wr32 (header + 42, (uint32_t)local_header_offset);
 
 	/* Write header */
 	if (fwrite (header, 1, sizeof (header), fp) != sizeof (header) ||
-		fwrite (name, 1, filename_len, fp) != filename_len) {
+		fwrite (name, 1, filename_len, fp) != filename_len ||
+		fwrite (extra, 1, extra_len, fp) != extra_len) {
 		return 0;
 	}
 
-	return 46 + filename_len;
+	return 46 + filename_len + extra_len;
 }
 
 /* Helper function to write end of central directory record */
-static int otezip_write_end_of_central_directory(FILE *fp, uint64_t num_entries, uint32_t central_dir_size, uint32_t central_dir_offset) {
-	if (num_entries > UINT16_MAX) {
+static int otezip_write_end_of_central_directory(FILE *fp, uint64_t num_entries, uint32_t central_dir_size, uint64_t central_dir_offset) {
+	if (num_entries > UINT16_MAX || central_dir_offset >= UINT32_MAX) {
 		uint8_t record[56] = {0}, locator[20] = {0};
 		otezip_wr32 (record, OTEZIP_SIG_EOCD64);
 		otezip_write_le64 (record + 4, sizeof (record) - 12);
@@ -1789,14 +1809,19 @@ static int otezip_write_end_of_central_directory(FILE *fp, uint64_t num_entries,
 			fwrite (locator, 1, sizeof (locator), fp) != sizeof (locator)) {
 			return -1;
 		}
-		num_entries = UINT16_MAX;
+		if (num_entries > UINT16_MAX) {
+			num_entries = UINT16_MAX;
+		}
+		if (central_dir_offset >= UINT32_MAX) {
+			central_dir_offset = UINT32_MAX;
+		}
 	}
 	uint8_t eocd[22] = {0};
 	otezip_wr32 (eocd, OTEZIP_SIG_EOCD);
 	otezip_wr16 (eocd + 8, (uint16_t)num_entries);
 	otezip_wr16 (eocd + 10, (uint16_t)num_entries);
 	otezip_wr32 (eocd + 12, central_dir_size);
-	otezip_wr32 (eocd + 16, central_dir_offset);
+	otezip_wr32 (eocd + 16, (uint32_t)central_dir_offset);
 	return fwrite (eocd, 1, sizeof (eocd), fp) == sizeof (eocd)? 0: -1;
 }
 

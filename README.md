@@ -65,7 +65,7 @@ Changes to an existing archive, including `ZIP_TRUNCATE`, are staged beside it a
 
 The default configuration reads and writes single-disk ZIP archives using STORE (method 0) and DEFLATE (method 8). It also extracts Apple LZFSE entries (method 99), including LZVN and both versions of LZFSE blocks. The reader supports data descriptors. Encrypted entries and data following the ZIP comment are unsupported.
 
-OTEZIP reads, creates and appends archives with more than 65,535 entries. The writer uses classic ZIP through 65,535 entries and adds ZIP64 end records above that count. ZIP64 support covers entry counts only. Offsets and sizes must fit the classic ZIP fields, and individual compressed and uncompressed payloads are limited to 2 GiB. The 64 MiB limit on entry metadata (including filenames) and 128 MiB central directory limit still apply.
+OTEZIP reads, creates and appends archives with more than 65,535 entries. The writer adds ZIP64 records when entry counts exceed 65,535 or offsets reach 0xffffffff. Individual compressed and uncompressed payloads are limited to 2 GiB. The 64 MiB limit on entry metadata (including filenames) and 128 MiB central directory limit still apply.
 
 Use `-z brotli` to write RFC 7932 Brotli streams with the fast one-pass encoder. OTEZIP assigns those streams private ZIP method `0x5242` and reads them by default. Other ZIP tools may lack support for this method. The Brotli codec is built in and requires no additional linked library.
 
