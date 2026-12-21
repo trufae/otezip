@@ -98,6 +98,8 @@ static int otezip_truncate_here(FILE *fp) {
 #define OTEZIP_SIG_LFH 0x04034b50u
 #define OTEZIP_SIG_CDH 0x02014b50u
 #define OTEZIP_SIG_EOCD 0x06054b50u
+#define OTEZIP_SIG_EOCD64 0x06064b50u
+#define OTEZIP_SIG_LOCATOR64 0x07064b50u
 
 /* Safety limits for parsing ZIP fields to avoid integer overflows and
  * excessive allocations. These limits apply to filename/extra/comment
@@ -244,8 +246,43 @@ static int otezip_read_payload(const otezip_input *input, uint64_t offset, void 
 #endif
 }
 
-/* Locate a single-disk ZIP32 EOCD and require its comment to end at EOF. */
-static int otezip_find_eocd(const otezip_input *input, size_t *cd_size, uint32_t *cd_ofs, uint16_t *total_entries) {
+/* Accept a single-disk ZIP64 end record with ZIP32 directory bounds.
+ * The locator may fall outside the comment search window. */
+static int otezip_read_eocd64(const otezip_input *input, uint64_t pos,
+		uint64_t *entries, uint32_t *size, uint32_t *offset) {
+	uint8_t locator[20], record[56];
+	if (pos < sizeof (locator) + sizeof (record) ||
+		otezip_read_at (input, pos - sizeof (locator), locator, sizeof (locator)) ||
+		otezip_rd32 (locator) != OTEZIP_SIG_LOCATOR64 ||
+		otezip_rd32 (locator + 4) || otezip_rd32 (locator + 16) != 1) {
+		return -1;
+	}
+	uint64_t start = otezip_read_le64 (locator + 8);
+	if (start > pos - sizeof (locator) - sizeof (record) ||
+		otezip_read_at (input, start, record, sizeof (record)) ||
+		otezip_rd32 (record) != OTEZIP_SIG_EOCD64 ||
+		otezip_read_le64 (record + 4) != pos - sizeof (locator) - start - 12 ||
+		otezip_rd32 (record + 16) || otezip_rd32 (record + 20)) {
+		return -1;
+	}
+	uint64_t count = otezip_read_le64 (record + 32);
+	uint64_t len = otezip_read_le64 (record + 40);
+	uint64_t ofs = otezip_read_le64 (record + 48);
+	if (otezip_read_le64 (record + 24) != count ||
+		(*entries != UINT16_MAX && *entries != count) ||
+		(*size != UINT32_MAX && *size != len) ||
+		(*offset != UINT32_MAX && *offset != ofs) ||
+		len >= UINT32_MAX || ofs >= UINT32_MAX || ofs + len != start) {
+		return -1;
+	}
+	*entries = count;
+	*size = (uint32_t)len;
+	*offset = (uint32_t)ofs;
+	return 0;
+}
+
+/* Require the ZIP comment to end at EOF. */
+static int otezip_find_eocd(const otezip_input *input, size_t *cd_size, uint32_t *cd_ofs, uint64_t *total_entries) {
 	uint8_t buf[UINT16_MAX + 22u];
 	size_t len = input->size < sizeof (buf)? (size_t)input->size: sizeof (buf);
 	uint64_t base = input->size - len;
@@ -261,12 +298,19 @@ static int otezip_find_eocd(const otezip_input *input, size_t *cd_size, uint32_t
 			otezip_rd16 (h + 4) || otezip_rd16 (h + 6)) {
 			continue;
 		}
-		uint16_t entries = otezip_rd16 (h + 10);
+		uint64_t entries = otezip_rd16 (h + 10);
 		uint32_t size = otezip_rd32 (h + 12);
 		uint32_t offset = otezip_rd32 (h + 16);
-		if (otezip_rd16 (h + 8) != entries || (uint64_t)offset + size != base + i ||
-			offset == UINT32_MAX || size == UINT32_MAX ||
-			(!entries && size) || (uint64_t)entries * 46u > size) {
+		if (otezip_rd16 (h + 8) != entries) {
+			continue;
+		}
+		/* Exactly 65535 entries is also a valid classic ZIP. */
+		if (offset == UINT32_MAX || size == UINT32_MAX || (uint64_t)offset + size != base + i) {
+			if (otezip_read_eocd64 (input, base + i, &entries, &size, &offset)) {
+				continue;
+			}
+		}
+		if ((!entries && size) || entries > size / 46u) {
 			continue;
 		}
 		if (entries) {
@@ -420,12 +464,12 @@ static int otezip_check_overlap(const zip_t *za) {
 static int otezip_load_central(zip_t *za, uint32_t *cd_ofs_out) {
 	size_t cd_size;
 	uint32_t cd_ofs;
-	uint16_t n_entries;
+	uint64_t n_entries;
 	int ret = otezip_find_eocd (za->input, &cd_size, &cd_ofs, &n_entries);
 	if (ret != 0) {
 		return ret;
 	}
-	if (cd_size > OTEZIP_MAX_DIRECTORY) {
+	if (cd_size > OTEZIP_MAX_DIRECTORY || n_entries > OTEZIP_MAX_METADATA / sizeof (*za->entries)) {
 		return OTEZIP_ERR_INCONS;
 	}
 	*cd_ofs_out = cd_ofs;
