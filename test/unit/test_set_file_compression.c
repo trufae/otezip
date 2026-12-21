@@ -7,7 +7,7 @@
 #include "../../src/include/otezip/zip.h"
 
 int main(void) {
-	enum { payload_size = 4096 };
+	enum { payload_size = 131073 };
 	char path[] = "/tmp/otezip-compress-XXXXXX";
 	char expected[payload_size];
 	memset (expected, 'A', sizeof (expected));
@@ -87,7 +87,7 @@ int main(void) {
 		unlink (path);
 		return 1;
 	}
-	if (st.size != sizeof (expected)) {
+	if (st.comp_method != ZIP_CM_DEFLATE || st.size != sizeof (expected)) {
 		fprintf (stderr, "unexpected size: %llu\n", (unsigned long long)st.size);
 		zip_close (za);
 		unlink (path);

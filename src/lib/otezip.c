@@ -1296,38 +1296,48 @@ int zip_set_file_compression(zip_t *za, zip_uint64_t index, zip_int32_t comp, zi
 	if (!zf) {
 		return -1;
 	}
-	if (updated.uncomp_size > OTEZIP_MAX_PAYLOAD) {
-		zip_fclose (zf);
-		return -1;
-	}
-	size_t size = updated.uncomp_size;
-	uint8_t *data = NULL;
-	if ((uint64_t)size < za->input->limits.max_buffered_bytes - za->input->buffer_used) {
-		data = (uint8_t *)malloc (size? size: 1u);
-	}
-	size_t read = 0;
-	while (data && read < size) {
-		zip_int64_t got = zip_fread (zf, data + read, size - read);
-		if (got <= 0) {
-			break;
+	updated.method = (uint16_t)comp;
+	int ret = -1;
+	if (updated.uncomp_size > OTEZIP_INPUT_CHUNK &&
+		(comp == OTEZIP_METHOD_STORE || comp == OTEZIP_METHOD_DEFLATE)) {
+		/* A seekable copy allows a STORE retry without decoding twice or
+		 * mixing reads and writes on the same archive stream. */
+		FILE *tmp = tmpfile ();
+		if (tmp) {
+			uint8_t chunk[OTEZIP_INPUT_CHUNK];
+			zip_int64_t got;
+			while ((got = zip_fread (zf, chunk, sizeof (chunk))) > 0) {
+				if (fwrite (chunk, 1, (size_t)got, tmp) != (size_t)got) {
+					break;
+				}
+			}
+			if (got == 0 && !fflush (tmp)) {
+				zip_source_t src = { NULL, updated.uncomp_size, 0, tmp };
+				ret = otezip_write_source (za, &updated, &src);
+			}
+			fclose (tmp);
 		}
-		read += (size_t)got;
+	} else if (updated.uncomp_size <= OTEZIP_MAX_PAYLOAD &&
+		updated.uncomp_size < za->input->limits.max_buffered_bytes - za->input->buffer_used) {
+		size_t size = (size_t)updated.uncomp_size;
+		uint8_t *data = (uint8_t *)malloc (size? size: 1u);
+		size_t read = 0;
+		while (data && read < size) {
+			zip_int64_t got = zip_fread (zf, data + read, size - read);
+			if (got <= 0) {
+				break;
+			}
+			read += (size_t)got;
+		}
+		if (data && read == size) {
+			zip_source_t src = { data, size, 0, NULL };
+			ret = otezip_write_source (za, &updated, &src);
+		}
+		free (data);
 	}
 	zip_fclose (zf);
-	if (!data || read != size) {
-		free (data);
-		return -1;
-	}
-	updated.method = (uint16_t)comp;
-	uint8_t *out = NULL;
-	int ret = otezip_compress_data (data, size, &out, &updated.comp_size, &updated.method);
-	free (data);
-	if (ret == 0) {
-		ret = otezip_write_entry (za, &updated, out);
-		free (out);
-		if (ret == 0) {
-			za->entries[index] = updated;
-		}
+	if (!ret) {
+		za->entries[index] = updated;
 	}
 	return ret;
 }
