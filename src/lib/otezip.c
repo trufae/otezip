@@ -167,6 +167,8 @@ typedef struct otezip_input {
 	struct otezip_append *append;
 	uint64_t size;
 	size_t refs;
+	size_t entry_capacity;
+	uint64_t entry_metadata;
 	otezip_limits limits;
 	uint64_t output_used;
 	uint64_t buffer_used;
@@ -543,6 +545,8 @@ static int otezip_load_central(zip_t *za, uint32_t *cd_ofs_out) {
 			return ret;
 		}
 	}
+	za->input->entry_capacity = n_entries;
+	za->input->entry_metadata = metadata;
 	return otezip_check_overlap (za);
 }
 
@@ -1063,24 +1067,28 @@ zip_int64_t zip_file_add(zip_t *za, const char *name, zip_source_t *src, zip_fla
 		!otezip_method_is_supported (za->default_method, za->input->legacy_codecs)) {
 		return -1;
 	}
-	/* Allocate a new entry */
-	struct otezip_entry *new_entries;
-	new_entries = realloc (za->entries, (za->n_entries + 1) * sizeof (struct otezip_entry));
-	if (!new_entries) {
-		return -1;
-	}
-	za->entries = new_entries;
-
-	/* Set up the new entry */
-	struct otezip_entry *e = &za->entries[za->n_entries];
-	memset (e, 0, sizeof (struct otezip_entry));
-
-	/* strdup is POSIX; allocate and copy to be portable and avoid
-	 * implicit declaration warnings. */
 	size_t nlen = strlen (name) + 1;
-	if (nlen - 1 > OTEZIP_MAX_FIELD_LEN) {
+	uint64_t charge = sizeof (*za->entries) + nlen;
+	otezip_input *input = za->input;
+	if (nlen - 1 > OTEZIP_MAX_FIELD_LEN || charge > OTEZIP_MAX_METADATA - input->entry_metadata) {
 		return -1;
 	}
+	if (za->n_entries == input->entry_capacity) {
+		size_t capacity = input->entry_capacity? input->entry_capacity * 2: 16;
+		size_t limit = OTEZIP_MAX_METADATA / sizeof (*za->entries);
+		if (capacity > limit) {
+			capacity = limit;
+		}
+		struct otezip_entry *entries = realloc (za->entries, capacity * sizeof (*entries));
+		if (!entries) {
+			return -1;
+		}
+		za->entries = entries;
+		input->entry_capacity = capacity;
+	}
+
+	struct otezip_entry *e = &za->entries[za->n_entries];
+	memset (e, 0, sizeof (*e));
 	e->name = (char *)malloc (nlen);
 	if (!e->name) {
 		return -1;
@@ -1144,6 +1152,7 @@ zip_int64_t zip_file_add(zip_t *za, const char *name, zip_source_t *src, zip_fla
 	/* Increment entry count */
 	zip_uint64_t index = za->n_entries;
 	za->n_entries++;
+	input->entry_metadata += charge;
 	za->next_index = za->n_entries;
 
 	return (zip_int64_t)index;
