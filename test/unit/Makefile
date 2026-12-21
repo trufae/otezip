@@ -13,7 +13,7 @@ STANDALONE = test_mzip_deflate test_lzma test_zstd test_lzfse test_deflate_reser
 # They share the configuration's Brotli object, which they do not exercise.
 FAULT = test_source_oom test_append_transaction
 # Tests linked against the configuration's library
-LIBRARY = test_empty_zip test_zipbomb test_append_badzip test_zip_overlap test_short_deflate \
+LIBRARY = test_zip64 test_empty_zip test_zipbomb test_append_badzip test_zip_overlap test_short_deflate \
 	test_set_file_compression test_stream_read test_apple_lzfse test_brotli
 TESTS = test_deflate $(STANDALONE) $(FAULT) $(LIBRARY)
 

@@ -453,6 +453,44 @@ test_cli_option_order() {
 	fini
 }
 
+test_zip64_counts() {
+	init
+	echo "[***] Testing ZIP64 counts with Python zipfile"
+	python3 - <<'PY' || error "could not create ZIP64 archive"
+import io, pathlib, zipfile
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w") as archive:
+    for i in range(65536):
+        archive.writestr(str(i), b"")
+    archive.comment = b"x" * 65535
+pathlib.Path("counts.zip").write_bytes(buf.getvalue())
+PY
+	"$MZ" -a counts.zip hello.txt -z store || error "ZIP64 append failed"
+	python3 - <<'PY' || error "ZIP64 interoperability failed"
+import pathlib, zipfile
+with zipfile.ZipFile("counts.zip") as archive:
+    assert len(archive.infolist()) == 65537
+    assert archive.read("65535") == b""
+    assert archive.read("hello.txt") == b"hello\n"
+tail = pathlib.Path("counts.zip").read_bytes()
+for name, offset, value in [
+    ("locator", 64, 0), ("disk", 72, 2), ("length", 4, 43),
+    ("count", 24, 1), ("offset", 48, 1 << 32)
+]:
+    data = bytearray(tail)
+    start = len(data) - 98 + offset
+    width = 4 if name == "disk" else 8
+    data[start:start + width] = value.to_bytes(width, "little")
+    pathlib.Path(name + ".zip").write_bytes(data)
+PY
+	for bad in locator disk length count offset; do
+		if "$MZ" -l "$bad.zip" >/dev/null 2>&1; then
+			error "accepted inconsistent ZIP64 $bad"
+		fi
+	done
+	fini
+}
+
 test_append() {
 	init
 	echo "[***] Testing appending entries to existing archives"
@@ -501,6 +539,7 @@ PY
 test_deflate_unzip_compat || exit 1
 test_nested_paths || exit 1
 test_append || exit 1
+test_zip64_counts || exit 1
 test_cli_option_order || exit 1
 test_strip_policy_symlinks || exit 1
 test_exit_codes || exit 1
