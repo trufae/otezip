@@ -483,6 +483,11 @@ int otezip_deflate(z_stream *strm, int flush) {
 
 	}
 
+	/* Each call opens its own block. Keep partial bytes for the next one. */
+	if (block_opened && flush != Z_FINISH) {
+		return write_huffman_code (strm, state, state->literals.codes[256], state->literals.lengths[256]);
+	}
+
 	/* Close the stream with a final block when Z_FINISH was requested.
 	 * If no block was opened above (avail_in was 0), open an empty fixed
 	 * Huffman block first so the EOB symbol is properly framed. */

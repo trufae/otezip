@@ -8,6 +8,9 @@
  *         ./otezip -g  file          # compress file with gzip
  */
 
+#ifndef _FILE_OFFSET_BITS
+#define _FILE_OFFSET_BITS 64
+#endif
 #define _POSIX_C_SOURCE 200809L
 #if defined(__APPLE__)
 /* _POSIX_C_SOURCE alone hides O_NOFOLLOW in macOS <fcntl.h> */
@@ -181,36 +184,6 @@ static int create_or_add_files(const char *path, char **files, int num_files, in
 			continue;
 		}
 
-		/* Get file size */
-		fseek (fp, 0, SEEK_END);
-		long file_size = ftell (fp);
-		fseek (fp, 0, SEEK_SET);
-
-		if (file_size < 0) {
-			fprintf (stderr, "Error determining file size: %s\n", filename);
-			fclose (fp);
-			failures++;
-			continue;
-		}
-
-		/* Read file content */
-		void *buffer = malloc (file_size);
-		if (!buffer) {
-			fprintf (stderr, "Out of memory for file: %s\n", filename);
-			fclose (fp);
-			failures++;
-			continue;
-		}
-
-		if (fread (buffer, 1, file_size, fp) != (size_t)file_size) {
-			fprintf (stderr, "Error reading file: %s\n", filename);
-			fclose (fp);
-			free (buffer);
-			failures++;
-			continue;
-		}
-		fclose (fp);
-
 		/* Extract just the base filename */
 		const char *base_name = filename;
 		const char *slash = strrchr (filename, '/');
@@ -218,17 +191,16 @@ static int create_or_add_files(const char *path, char **files, int num_files, in
 			base_name = slash + 1;
 		}
 
-		/* Create source and add to archive */
-		zip_source_t *src = zip_source_buffer (za, buffer, file_size, 1); /* 1 = free buffer when done */
+		zip_source_t *src = otezip_source_file (fp);
 		if (!src) {
 			fprintf (stderr, "Failed to create source for file: %s\n", filename);
-			free (buffer);
+			fclose (fp);
 			failures++;
 			continue;
 		}
-
-		/* Add file to archive */
+		uint64_t file_size = src->len;
 		zip_int64_t idx = zip_file_add (za, base_name, src, 0);
+		fclose (fp);
 		if (idx < 0) {
 			fprintf (stderr, "Failed to add file to archive: %s\n", filename);
 			/* A failed add leaves the source, and its buffer, to us */
@@ -240,7 +212,7 @@ static int create_or_add_files(const char *path, char **files, int num_files, in
 		/* Compression method is already applied via default_method before add.
 		 * Avoid changing per-entry method post-facto to prevent header mismatch */
 
-		printf ("Added: %s (%ld bytes)\n", base_name, file_size);
+		printf ("Added: %s (%llu bytes)\n", base_name, (unsigned long long)file_size);
 	}
 
 	if (!failures && zip_close (za) == 0) {
@@ -652,7 +624,7 @@ static int extract_entry(zip_t *za, zip_uint64_t i, zip_file_t *zf, mode_t allow
 	}
 	/* Stream the entry; decoding and CRC errors surface from zip_fread */
 	uint8_t chunk[65536];
-	unsigned long total = 0;
+	uint64_t total = 0;
 	int ok = 1;
 	int read_failed = 0;
 	for (;;) {
@@ -670,7 +642,7 @@ static int extract_entry(zip_t *za, zip_uint64_t i, zip_file_t *zf, mode_t allow
 			ok = 0;
 			break;
 		}
-		total += (unsigned long)n;
+		total += (uint64_t)n;
 	}
 #ifndef _WIN32
 	if (ok && fchmod (fd, mode & allowed_mode) != 0) {
@@ -694,7 +666,7 @@ static int extract_entry(zip_t *za, zip_uint64_t i, zip_file_t *zf, mode_t allow
 		return 1;
 	}
 	close_target (&target);
-	printf ("Extracted %s (%lu bytes)\n", path, total);
+	printf ("Extracted %s (%llu bytes)\n", path, (unsigned long long)total);
 	return 0;
 }
 

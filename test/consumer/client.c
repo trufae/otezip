@@ -25,7 +25,7 @@ static const any_fn functions[] = {
 	(any_fn)zip_open, (any_fn)zip_open_from_source, (any_fn)zip_close, (any_fn)zip_discard,
 	(any_fn)zip_get_num_files, (any_fn)zip_name_locate, (any_fn)zip_get_name,
 	(any_fn)zip_fopen_index, (any_fn)zip_fclose, (any_fn)zip_fread,
-	(any_fn)zip_source_buffer, (any_fn)zip_source_buffer_create, (any_fn)zip_source_free,
+	(any_fn)otezip_source_file, (any_fn)zip_source_buffer, (any_fn)zip_source_buffer_create, (any_fn)zip_source_free,
 	(any_fn)zip_file_add, (any_fn)zip_file_replace, (any_fn)zip_replace, (any_fn)zip_add,
 	(any_fn)zip_set_file_compression, (any_fn)zip_stat, (any_fn)zip_stat_index, (any_fn)zip_stat_init,
 	(any_fn)otezip_set_limits, (any_fn)otezip_set_verify_crc, (any_fn)otezip_set_legacy_codecs,

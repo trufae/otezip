@@ -23,6 +23,7 @@ otezip_set_default_method
 otezip_set_legacy_codecs
 otezip_set_limits
 otezip_set_verify_crc
+otezip_source_file
 otezip_verify_crc
 zip_add
 zip_close

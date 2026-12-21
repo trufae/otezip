@@ -119,6 +119,7 @@ struct zip_source {
     const void *buf;
     zip_uint64_t len;
     int freep;
+    FILE *file; /* borrowed, seekable input for add/replace */
 };
 
 /* Error information structure */
@@ -221,6 +222,8 @@ zip_file_t *   zip_fopen_index   (zip_t *za, zip_uint64_t index, zip_flags_t fla
 int            zip_fclose        (zip_file_t *zf);
 zip_int64_t    zip_fread         (zip_file_t *zf, void *buf, zip_uint64_t nbytes);
 
+/* Read the whole seekable file on add/replace. The caller retains the FILE. */
+zip_source_t * otezip_source_file(FILE *file);
 zip_source_t * zip_source_buffer (zip_t *za, const void *data, zip_uint64_t len, int freep);
 zip_source_t * zip_source_buffer_create(const void *data, zip_uint64_t len, int freep, zip_error_t *error);
 void           zip_source_free   (zip_source_t *src);
