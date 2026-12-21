@@ -83,8 +83,8 @@ struct otezip_entry {
     uint64_t   data_ofs;
     uint64_t   end_ofs;
     uint64_t   local_hdr_ofs;       /* offset of corresponding LFH          */
-    uint32_t   comp_size;
-    uint32_t   uncomp_size;
+    uint64_t   comp_size;
+    uint64_t   uncomp_size;
     uint16_t   flags;
     uint16_t   method;              /* 0=store, 8=deflate                   */
     uint32_t   crc32;               /* CRC-32 checksum of uncompressed data */
@@ -108,7 +108,7 @@ struct zip {
 
 struct zip_file {
     uint8_t   *data;   /* uncompressed data for buffered methods, NULL when streamed */
-    uint32_t   size;   /* uncompressed size                          */
+    uint64_t   size;   /* uncompressed size                          */
     zip_uint64_t pos;  /* current read position for zip_fread       */
     struct otezip_input *budget;
     uint64_t   buffer_charge;
